@@ -149,34 +149,33 @@ Deno.serve(async (req) => {
     const admin = createClient(SUPABASE_URL, SERVICE, { auth: { persistSession: false } });
 
 
-    // Re-prove ownership of a session mint_studio_credentials really did
-    // open for this user -- don't spend a pooled Vidu key on anyone's say-so.
-    const { data: keyRow, error: keyErr } = await admin
-      .from("api_keys")
-      .select("id, active_session_id")
-      .eq("key", pKey)
-      .eq("user_id", userId)
-      .maybeSingle();
+    // Everything this request has to check is independent, so it's fetched in one round of
+    // parallel queries (it used to be ~8 sequential trips). The checks below then run in the same
+    // order as before, so every response is unchanged.
+    const [keyRes, tierRes, adminRes, sessionRes, configRes, poolRes] = await Promise.all([
+      // Re-prove ownership of a session mint_studio_credentials really did open for this user --
+      // don't spend a pooled Vidu key on anyone's say-so.
+      admin.from("api_keys").select("id, active_session_id").eq("key", pKey).eq("user_id", userId).maybeSingle(),
+      // Plan tier of the key in use (key -> payment -> plan), with the caller's own JWT.
+      userClient.rpc("get_api_key_plan_tier", { p_key: pKey }),
+      admin.rpc("has_role", { _user_id: userId, _role: "admin" }),
+      admin.from("studio_sessions").select("session_id, ended_at, is_trial")
+        .eq("session_id", sessionId).eq("user_id", userId).is("ended_at", null).maybeSingle(),
+      admin.from("studio_pricing_config").select("active_provider").eq("id", true).maybeSingle(),
+      // Queried directly (not via assign_shared_vidu_key()) so the chosen pool row's id can be
+      // recorded on the session for auditing.
+      admin.from("vidu_shared_pool").select("id, vidu_api_key").eq("is_active", true).limit(50),
+    ]);
+
+    const { data: keyRow, error: keyErr } = keyRes;
     if (keyErr) return json({ code: "DB_ERROR", message: keyErr.message }, 500);
     if (!keyRow || keyRow.active_session_id !== sessionId) {
       return json({ code: "FORBIDDEN", message: "Not an active session for this key" }, 403);
     }
 
-    // Plan tier of the key in use: key -> payment -> plan, as get_api_key_plan_tier() does.
-    // Explicit lookups: there's no foreign key from api_keys.payment_id for PostgREST to embed.
-    const planTier = async (): Promise<string | null> => {
-      const { data: k } = await admin.from("api_keys").select("payment_id").eq("id", keyRow.id).maybeSingle();
-      if (!k?.payment_id) return null;
-      const { data: p } = await admin.from("payments").select("plan_id").eq("id", k.payment_id).maybeSingle();
-      if (!p?.plan_id) return null;
-      const { data: plan } = await admin.from("pricing_plans").select("name").eq("id", p.plan_id).maybeSingle();
-      return plan?.name ?? null;
-    };
-    const [tier, { data: isAdmin }] = await Promise.all([
-      planTier(),
-      admin.rpc("has_role", { _user_id: userId, _role: "admin" }),
-    ]);
-    const isPro = PRO_TIERS.has(tier ?? "") || !!isAdmin;
+    const tier = (tierRes.data as unknown as string | null) ?? null;
+    const isAdmin = !!adminRes.data;
+    const isPro = PRO_TIERS.has(tier ?? "") || isAdmin;
 
     // background_replacement is the Elite AI background: a second paid Vidu stream on top of
     // the character swap. It's a Professional/Enterprise feature, matched to the key in use
@@ -187,13 +186,7 @@ Deno.serve(async (req) => {
     }
     const resolution = pickResolution(body?.resolution, isPro ? RESOLUTION_PRO : RESOLUTION_DEFAULT);
 
-    const { data: sessionRow, error: sessionErr } = await admin
-      .from("studio_sessions")
-      .select("session_id, ended_at, is_trial")
-      .eq("session_id", sessionId)
-      .eq("user_id", userId)
-      .is("ended_at", null)
-      .maybeSingle();
+    const { data: sessionRow, error: sessionErr } = sessionRes;
     if (sessionErr) return json({ code: "DB_ERROR", message: sessionErr.message }, 500);
     if (!sessionRow) return json({ code: "FORBIDDEN", message: "Session is not active" }, 403);
     // The free-trial watermark is drawn by the studio page, so a direct stream would go out
@@ -205,22 +198,11 @@ Deno.serve(async (req) => {
       return json({ code: "RTMP_NOT_ON_TRIAL", message: "Go live is available on paid plans. Switch it off under Go live to use your free trial." }, 403);
     }
 
-    const { data: config } = await admin
-      .from("studio_pricing_config")
-      .select("active_provider")
-      .eq("id", true)
-      .maybeSingle();
-    if ((config as any)?.active_provider !== "vidu") {
+    if ((configRes.data as any)?.active_provider !== "vidu") {
       return json({ code: "PROVIDER_MISMATCH", message: "The studio was just updated. Reload the page and connect again." }, 409);
     }
 
-    // Queried directly (not via assign_shared_vidu_key()) so the chosen
-    // pool row's id can be recorded on the session for auditing.
-    const { data: poolRow, error: poolErr } = await admin
-      .from("vidu_shared_pool")
-      .select("id, vidu_api_key")
-      .eq("is_active", true)
-      .limit(50);
+    const { data: poolRow, error: poolErr } = poolRes;
     if (poolErr) return json({ code: "DB_ERROR", message: poolErr.message }, 500);
     const activePool = (poolRow ?? []) as { id: string; vidu_api_key: string }[];
     if (activePool.length === 0) return json({ code: "NO_SHARED_KEY_AVAILABLE", message: "The studio is briefly at capacity. Please try again in a few minutes." }, 503);
@@ -274,39 +256,44 @@ Deno.serve(async (req) => {
       return json({ code: "VIDU_ERROR", message: "The studio couldn't start your session. Please try again." }, 502);
     }
 
-    try {
-      await admin
-        .from("studio_sessions")
-        .update({ vidu_pool_key_id: chosen.id })
-        .eq("session_id", sessionId)
-        .eq("user_id", userId);
-    } catch (e) {
-      console.error("[mint-vidu-rtc-session] Failed to record vidu_pool_key_id", e);
-    }
-
-    // Elite AI background: log the stretch it's on (admin-only studio_background_segments; the
-    // studio ends it, or the session-close trigger does). Never blocks the background itself.
+    // Both writes are independent, so they run together. Neither may block the stream.
     let backgroundSegmentId: string | null = null;
-    if (editingType === "background_replacement") {
-      try {
-        const { data: seg, error: segErr } = await admin
-          .from("studio_background_segments")
-          .insert({
-            session_id: sessionId,
-            user_id: userId,
-            api_key_id: keyRow.id,
-            vidu_live_id: viduBody.live?.id ?? null,
-            vidu_pool_key_id: chosen.id,
-            resolution,
-          })
-          .select("id")
-          .single();
-        if (segErr) console.error("[mint-vidu-rtc-session] Failed to log background segment", segErr.message);
-        else backgroundSegmentId = seg?.id ?? null;
-      } catch (e) {
-        console.error("[mint-vidu-rtc-session] Failed to log background segment", e);
-      }
-    }
+    await Promise.all([
+      (async () => {
+        try {
+          await admin
+            .from("studio_sessions")
+            .update({ vidu_pool_key_id: chosen.id })
+            .eq("session_id", sessionId)
+            .eq("user_id", userId);
+        } catch (e) {
+          console.error("[mint-vidu-rtc-session] Failed to record vidu_pool_key_id", e);
+        }
+      })(),
+      // Elite AI background: log the stretch it's on (admin-only studio_background_segments; the
+      // studio ends it, or the session-close trigger does).
+      (async () => {
+        if (editingType !== "background_replacement") return;
+        try {
+          const { data: seg, error: segErr } = await admin
+            .from("studio_background_segments")
+            .insert({
+              session_id: sessionId,
+              user_id: userId,
+              api_key_id: keyRow.id,
+              vidu_live_id: viduBody.live?.id ?? null,
+              vidu_pool_key_id: chosen.id,
+              resolution,
+            })
+            .select("id")
+            .single();
+          if (segErr) console.error("[mint-vidu-rtc-session] Failed to log background segment", segErr.message);
+          else backgroundSegmentId = seg?.id ?? null;
+        } catch (e) {
+          console.error("[mint-vidu-rtc-session] Failed to log background segment", e);
+        }
+      })(),
+    ]);
 
     return json({
       ok: true,

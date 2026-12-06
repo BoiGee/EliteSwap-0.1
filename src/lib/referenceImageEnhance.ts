@@ -3,7 +3,7 @@
  *
  * Given a marginal-tier image and its score, produce a cleaner version:
  *   - crop around the detected face (if any) with generous padding
- *   - upscale so the long edge reaches TARGET_LONG_EDGE
+ *   - upscale so the long edge reaches TARGET_LONG_EDGE, or shrink it to MAX_LONG_EDGE
  *   - light unsharp mask
  *   - re-encode as high-quality JPEG
  *
@@ -12,6 +12,11 @@
 import type { ImageScore } from "./referenceImageGate";
 
 const TARGET_LONG_EDGE = 1024;
+// Phone photos (3000-4000 px) used to pass through full size: a 6 MB stream-creation upload
+// measured at 29 s on a Ghanaian connection, metered the whole time. The studio's output is at
+// most 1904x1088, so 1280 px keeps more face detail than the video can show.
+export const MAX_LONG_EDGE = 1280;
+export const JPEG_QUALITY = 0.92;
 
 export async function enhanceImage(file: File, score: ImageScore): Promise<File> {
   const bitmap = await createImageBitmap(file);
@@ -38,9 +43,9 @@ export async function enhanceImage(file: File, score: ImageScore): Promise<File>
     sh = Math.min(bitmap.height - sy, Math.round(side));
   }
 
-  // 2. Compute output size (upscale long edge to target).
+  // 2. Compute output size: small crops grow to TARGET_LONG_EDGE, big ones shrink to MAX_LONG_EDGE.
   const cropLong = Math.max(sw, sh);
-  const scale = Math.max(1, TARGET_LONG_EDGE / cropLong);
+  const scale = cropLong < TARGET_LONG_EDGE ? TARGET_LONG_EDGE / cropLong : Math.min(1, MAX_LONG_EDGE / cropLong);
   const dw = Math.round(sw * scale);
   const dh = Math.round(sh * scale);
 
@@ -70,7 +75,7 @@ export async function enhanceImage(file: File, score: ImageScore): Promise<File>
     canvas.toBlob(
       (b) => resolve(b ?? new Blob([])),
       "image/jpeg",
-      0.95,
+      JPEG_QUALITY,
     );
   });
 

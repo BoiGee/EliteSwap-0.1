@@ -3,6 +3,7 @@ import { useDecartRealtime } from "@/hooks/useDecartRealtime";
 import { useViduRealtime, describeViduEnd, ViduSessionError, checkViduBrowserSupport } from "@/hooks/useViduRealtime";
 import { isPhone, inAppBrowser, isIOS } from "@/lib/device";
 import { brandMessage } from "@/lib/brandMessage";
+import { referenceDataUri } from "@/lib/referenceUpload";
 import { GoLivePanel } from "./studio/GoLivePanel";
 import { loadGoLiveSettings, goLiveProblem, goLiveRtmpUrl, goLivePlatformLabel, type GoLiveSettings } from "@/lib/goLive";
 import { VideoDisplay, type Orientation } from "./VideoDisplay";
@@ -41,6 +42,12 @@ export function DeepfakeStudio() {
   const inApp = useMemo(() => inAppBrowser(), []);
   const [cameraFacing, setCameraFacing] = useState<"front" | "rear">("front");
   const [obsPanelOpen, setObsPanelOpen] = useState(() => !isPhone());
+  // Warm up while the user picks a photo: loads the video SDK and runs the browser check once,
+  // so Connect doesn't wait ~2.5 s for it.
+  useEffect(() => {
+    const t = setTimeout(() => { void checkViduBrowserSupport(); }, 1500);
+    return () => clearTimeout(t);
+  }, []);
   // Call mode (phones): the swap is screen-shared into a WhatsApp/Telegram/Zoom call, so the
   // studio runs camera-only and leaves the microphone to the calling app.
   const [callMode, setCallMode] = useState<boolean>(() => {
@@ -1545,6 +1552,10 @@ export function DeepfakeStudio() {
 
   const handleConnect = useCallback(async () => {
     if (isLaunching) return;
+    // Connect-time log (user_activity_logs "studio_connect_timing"): every mark is ms from here.
+    const clickAt = performance.now();
+    let supportCheckedAt = 0;
+    let sessionReadyAt = 0;
     const trimmedKey = apiKey.trim();
     if (!trimmedKey) {
       toast({ title: "Studio access key required", description: "Your assigned access key is missing. Return to the dashboard and try again.", variant: "destructive" });
@@ -1667,6 +1678,7 @@ export function DeepfakeStudio() {
     // A browser that can't do live video would otherwise fail after the session opened (and
     // been charged its minimum), so check first. Only hard failures block.
     const support = await checkViduBrowserSupport();
+    supportCheckedAt = performance.now();
     if (support.blocked) {
       toast({
         title: "This browser can't run the live studio",
@@ -1794,6 +1806,7 @@ export function DeepfakeStudio() {
 
 
         }
+        sessionReadyAt = performance.now();
         break; // mint OK
       } catch (e) {
         console.error("Mint error:", e);
@@ -1813,14 +1826,37 @@ export function DeepfakeStudio() {
       // from firing applyStudioRequest's "not supported on Vidu" toast the moment output arrives.
       appliedReferenceRef.current = referenceImage;
       try {
-        const referenceImageDataUri = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => (typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Failed to read reference image")));
-          reader.onerror = () => reject(new Error("Failed to read reference image"));
-          reader.readAsDataURL(referenceImage as File);
-        });
+        // Capped at 1280 px: a full-size phone photo made this upload 6 MB and ~29 s (metered).
+        const referenceImageDataUri = await referenceDataUri(referenceImage as File);
         const viduSessionId = sessionIdRef.current || "";
         let autoRetried = false;
+        // One row per connect attempt; fire-and-forget, so it can never slow or break the session.
+        const logConnect = (outcome: { ok: boolean; code?: string }) => {
+          const t = viduRealtime.getConnectTimings();
+          const rel = (v?: number) => (v ? Math.round(v - clickAt) : null);
+          const metadata = {
+            provider: "vidu", ...outcome, attempt: autoRetried ? 2 : 1,
+            check_ms: rel(supportCheckedAt), session_ms: rel(sessionReadyAt), stream_ms: rel(t?.streamCreated),
+            camera_ms: rel(t?.cameraReady), join_ms: rel(t?.joined), first_frame_ms: rel(t?.firstFrame),
+            upload_kb: Math.round(referenceImageDataUri.length / 1024),
+            quality: videoQuality, phone: onPhone, call_mode: onPhone && callMode, background: !!backgroundConfig?.imageUrl,
+          };
+          void supabase.auth.getSession().then(({ data }) => {
+            const uid = data.session?.user.id;
+            if (!uid) return;
+            void supabase.from("user_activity_logs").insert([{ user_id: uid, action: "studio_connect_timing", page: "/studio", metadata: metadata as any }]).then(() => {}, () => {});
+          });
+        };
+        // Logs once this attempt's first swapped frame arrives; stops quietly if a new attempt replaced it.
+        const watchFirstFrame = () => {
+          const mine = viduRealtime.getConnectTimings();
+          const until = Date.now() + 60000;
+          const iv = setInterval(() => {
+            const now = viduRealtime.getConnectTimings();
+            if (now !== mine || Date.now() > until) { clearInterval(iv); return; }
+            if (mine?.firstFrame) { clearInterval(iv); logConnect({ ok: true }); }
+          }, 500);
+        };
         const viduParams: Parameters<typeof viduRealtime.connect>[0] = {
           pKey: trimmedKey,
           sessionId: viduSessionId,
@@ -1831,14 +1867,16 @@ export function DeepfakeStudio() {
           cameraOnly: onPhone && callMode,
           onRemoteStream: handleRemoteStream,
           onEnded: (reason) => {
+            if (!viduRealtime.getConnectTimings()?.firstFrame) logConnect({ ok: false, code: reason });
             // Vidu occasionally drops a stream before its first frame. Retry once on the same
             // studio session (still open: only the Vidu stream ended) before giving up.
             if ((reason === "start_failed" || reason === "no_output") && !autoRetried && sessionIdRef.current === viduSessionId) {
               autoRetried = true;
               toast({ title: "Restarting the swap", description: "The swap didn't start on the first try. Trying once more…" });
               viduRealtime.connect(viduParams).then(
-                (r) => { if (r?.stream) setLocalStream(r.stream); },
+                (r) => { if (r?.stream) setLocalStream(r.stream); watchFirstFrame(); },
                 (e) => {
+                  logConnect({ ok: false, code: e instanceof ViduSessionError ? e.code : "connect_failed" });
                   toast({ title: "Swap didn't start", description: brandMessage(e?.message, describeViduEnd(reason)), variant: "destructive" });
                   void handleDisconnectRef.current();
                 },
@@ -1853,7 +1891,14 @@ export function DeepfakeStudio() {
             void handleDisconnectRef.current();
           },
         };
-        const viduConnectResult = await viduRealtime.connect(viduParams);
+        let viduConnectResult: Awaited<ReturnType<typeof viduRealtime.connect>>;
+        try {
+          viduConnectResult = await viduRealtime.connect(viduParams);
+        } catch (connectErr) {
+          logConnect({ ok: false, code: connectErr instanceof ViduSessionError ? connectErr.code : "connect_failed" });
+          throw connectErr;
+        }
+        watchFirstFrame();
         setViduRelaying(!!viduConnectResult?.relaying);
         if (viduConnectResult?.relaying) {
           toast({ title: `Going live on ${goLivePlatformLabel(goLive)}`, description: "Your stream appears there in 10–20 seconds. Disconnect to end it." });
@@ -2038,7 +2083,7 @@ export function DeepfakeStudio() {
       }]).then(() => {}, () => {});
     });
     setIsLaunching(false);
-  }, [apiKey, decartConnect, viduRealtime, disconnect, error, toast, liteMode, isLaunching, studioMode, applyStudioRequest, localStream, startPreviewLoop, goLive, videoQuality, inApp, onPhone, cameraFacing, callMode]);
+  }, [apiKey, decartConnect, viduRealtime, disconnect, error, toast, liteMode, isLaunching, studioMode, applyStudioRequest, localStream, startPreviewLoop, goLive, videoQuality, inApp, onPhone, cameraFacing, callMode, backgroundConfig?.imageUrl]);
 
   // Phones: flip between front and rear cameras. Before connecting it only picks the camera
   // the next session starts with.
@@ -2334,12 +2379,7 @@ export function DeepfakeStudio() {
     }
 
     if (viduLive) {
-      const dataUri = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => (typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("read failed")));
-        reader.onerror = () => reject(new Error("read failed"));
-        reader.readAsDataURL(file);
-      }).catch(() => null);
+      const dataUri = await referenceDataUri(file).catch(() => null);
       if (!dataUri) {
         toast({ title: "Couldn't read that photo", variant: "destructive" });
         return;

@@ -1,4 +1,5 @@
 import { useRef, useState, useCallback, useEffect } from "react";
+import { FunctionRegion } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import { brandMessage } from "@/lib/brandMessage";
 
@@ -50,6 +51,16 @@ const DEFAULT_CONTROL_URL = "wss://api.vidu.com/live/ws/live/connect";
 const USER_OFFLINE_QUIT = 0; // AliRtcUserOfflineReason.AliRtcUserOfflineQuit (not exported at runtime)
 const RTMP_ADDRESS_COOLDOWN_MS = 12000;
 const CAMERA_REAR = 0; // AliRtcCameraDirection.CAMERA_REAR (a type-only enum, not exported at runtime)
+const CAPTURE_FPS = 24;
+
+/** performance.now() marks for one connect attempt, for the studio's timing log. */
+export interface ConnectTimings {
+  started: number;
+  streamCreated?: number;
+  cameraReady?: number;
+  joined?: number;
+  firstFrame?: number;
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   return Promise.race([
@@ -66,7 +77,9 @@ export class ViduSessionError extends Error {
 // supabase.functions.invoke() reports any non-2xx as a bare "Edge Function returned a non-2xx
 // status code"; the function's own { code, message } body is on error.context (a Response).
 async function mintViduSession(body: Record<string, unknown>, fallback: string) {
-  const { data, error } = await supabase.functions.invoke("mint-vidu-rtc-session", { body });
+  // Pinned to the database's region (Frankfurt): the function makes several database calls, and
+  // otherwise it runs wherever the user's request lands (London for Ghana).
+  const { data, error } = await supabase.functions.invoke("mint-vidu-rtc-session", { body, region: FunctionRegion.EuCentral1 });
   if (error) {
     let parsed: { code?: string; message?: string } | null = null;
     try { parsed = await (error as { context?: Response }).context?.json?.(); } catch { /* not JSON */ }
@@ -82,15 +95,23 @@ async function mintViduSession(body: Record<string, unknown>, fallback: string) 
  * no H.264); the SDK's browser allow-list alone isn't trusted to block, since it may not know
  * newer or regional browsers that work fine.
  */
-export async function checkViduBrowserSupport(): Promise<{ blocked: boolean; unlisted: boolean }> {
-  try {
-    const AliRtc = await loadAliRtc();
-    const { detail } = await AliRtc.default.isSupported("sendrecv");
-    const blocked = !detail.isWebRTCSupported || !detail.isH264EncodeSupported || !detail.isH264DecodeSupported;
-    return { blocked, unlisted: !detail.isBrowserSupported };
-  } catch {
-    return { blocked: false, unlisted: false };
+// The SDK's check probes codecs with throwaway peer connections (~2.5 s measured), so it runs once
+// per page: the studio starts it in the background on load, and Connect reuses the result.
+let supportCheck: Promise<{ blocked: boolean; unlisted: boolean }> | null = null;
+export function checkViduBrowserSupport(): Promise<{ blocked: boolean; unlisted: boolean }> {
+  if (!supportCheck) {
+    supportCheck = (async () => {
+      try {
+        const AliRtc = await loadAliRtc();
+        const { detail } = await AliRtc.default.isSupported("sendrecv");
+        const blocked = !detail.isWebRTCSupported || !detail.isH264EncodeSupported || !detail.isH264DecodeSupported;
+        return { blocked, unlisted: !detail.isBrowserSupported };
+      } catch {
+        return { blocked: false, unlisted: false };
+      }
+    })();
   }
+  return supportCheck;
 }
 
 /** User-facing text for why Vidu ended a session (hangup reasons, conn_init errors, our own). */
@@ -420,6 +441,7 @@ export function useViduRealtime() {
   // that fails to start ends the whole session, so a quick reconnect waits that out first.
   const relayingRef = useRef(false);
   const relayEndedAtRef = useRef(0);
+  const timingsRef = useRef<ConnectTimings | null>(null);
 
   const stopBackgroundLeg = useCallback(async (reason: string) => {
     const leg = bgLegRef.current;
@@ -474,6 +496,7 @@ export function useViduRealtime() {
       // A re-subscription hands back a new track object; re-deliver so output isn't left on a dead one.
       if (videoTrack === deliveredTrackRef.current) return;
       deliveredTrackRef.current = videoTrack;
+      if (timingsRef.current && !timingsRef.current.firstFrame) timingsRef.current.firstFrame = performance.now();
       // With the AI background on, the character output feeds the background stream instead of
       // the studio output.
       if (bgLegRef.current) void bgLegRef.current.setInput(videoTrack);
@@ -495,11 +518,64 @@ export function useViduRealtime() {
     // Armed only once connect() succeeds; an end before that surfaces as connect()'s own error.
     onEndedRef.current = null;
 
+    const marks: ConnectTimings = { started: performance.now() };
+    timingsRef.current = marks;
+    // Set if connect() fails while the camera is still being prepared, so a late engine is released.
+    let aborted = false;
+    let enginePrep: Promise<{ AliRtc: typeof import("aliyun-rtc-sdk"); engine: any }> | null = null;
+
     try {
       if (rtmpUrls?.length) {
         const wait = relayEndedAtRef.current + RTMP_ADDRESS_COOLDOWN_MS - Date.now();
         if (wait > 0) await new Promise((r) => setTimeout(r, wait));
       }
+      // The camera and the video SDK don't depend on the stream, so they start now and run
+      // alongside its creation (measured sequential before: create, then load, then camera).
+      enginePrep = (async () => {
+        const AliRtc = await loadAliRtc();
+        if (aborted) throw new Error("aborted");
+        // createInstance(), not the getInstance() singleton, so a wedged engine from a failed attempt can't leak in.
+        const engine = AliRtc.default.createInstance();
+        engineRef.current = engine;
+
+        const isRender = (uid: string) => uid === renderUidRef.current;
+        engine.on("remoteUserOnLineNotify", (uid: string) => { if (isRender(uid)) void tryDeliverRemoteStream(); });
+        engine.on("remoteTrackAvailableNotify", (uid: string) => { if (isRender(uid)) void tryDeliverRemoteStream(); });
+        engine.on("videoSubscribeStateChanged", (uid: string, _prev: number, next: number) => {
+          if (isRender(uid) && next === AliRtc.AliRtcSubscribeState.AliRtcStateSubscribed) void tryDeliverRemoteStream();
+        });
+        engine.on("remoteUserOffLineNotify", (uid: string, reason: number) => {
+          if (isRender(uid) && reason === USER_OFFLINE_QUIT && deliveredTrackRef.current) handleEnded("render_left");
+        });
+        engine.on("connectionStatusChange", (status: number) => {
+          if (status === AliRtc.AliRtcConnectionStatus.AliRtcConnectionStatusFailed) handleEnded("connection_failed");
+        });
+        engine.on("occurError", (err: any) => {
+          console.error("[useViduRealtime] engine error", err);
+          setError("Studio connection problem. If the video stops, reconnect.");
+        });
+        engine.setDefaultSubscribeAllRemoteAudioStreams(false);
+
+        // 24 fps matches the swapped output (~22-24 fps), so the extra camera frames only cost
+        // upload bandwidth and phone CPU. A facing constraint is only ever added for the rear
+        // camera: a desktop webcam can't meet one.
+        const capture = (frameRate: number) => ({ frameRate, ...(facing === "rear" ? { cameraDirection: CAMERA_REAR } : {}) });
+        try { await engine.setCameraCapturerConfiguration(capture(CAPTURE_FPS)); } catch { /* keep the SDK default */ }
+        const preview = () => withTimeout(engine.startPreview(), PREVIEW_TIMEOUT_MS, "Could not access your camera. Check camera permissions and try again.");
+        // Don't add enableLocalVideo(true) here: it reintroduced a stuck-on-connecting hang in live testing.
+        try {
+          await preview();
+        } catch (previewErr: any) {
+          // A camera that refuses the frame-rate request gets one retry at the SDK's own default.
+          if (!/overconstrain|constraint/i.test(`${previewErr?.name} ${previewErr?.message}`)) throw previewErr;
+          try { await engine.setCameraCapturerConfiguration(capture(30)); } catch { /* noop */ }
+          await preview();
+        }
+        marks.cameraReady = performance.now();
+        return { AliRtc, engine };
+      })();
+      enginePrep.catch(() => { /* surfaced where it's awaited below */ });
+
       const session = await mintViduSession({
         p_key: pKey,
         p_session_id: sessionId,
@@ -508,6 +584,7 @@ export function useViduRealtime() {
         resolution,
         ...(rtmpUrls?.length ? { rtmp_urls: rtmpUrls } : {}),
       }, CONNECT_FAILED);
+      marks.streamCreated = performance.now();
       // The background leg uses what the server actually granted, so both streams match.
       if (session.resolution) sessionParamsRef.current = { pKey, sessionId, resolution: session.resolution };
 
@@ -539,41 +616,14 @@ export function useViduRealtime() {
         throw new Error(SESSION_START_FAILED);
       }
 
-      const AliRtc = await loadAliRtc();
-      // createInstance(), not the getInstance() singleton, so a wedged engine from a failed attempt can't leak in.
-      const engine = AliRtc.default.createInstance();
-      engineRef.current = engine;
-
-      const isRender = (uid: string) => uid === renderUidRef.current;
-      engine.on("remoteUserOnLineNotify", (uid: string) => { if (isRender(uid)) void tryDeliverRemoteStream(); });
-      engine.on("remoteTrackAvailableNotify", (uid: string) => { if (isRender(uid)) void tryDeliverRemoteStream(); });
-      engine.on("videoSubscribeStateChanged", (uid: string, _prev: number, next: number) => {
-        if (isRender(uid) && next === AliRtc.AliRtcSubscribeState.AliRtcStateSubscribed) void tryDeliverRemoteStream();
-      });
-      engine.on("remoteUserOffLineNotify", (uid: string, reason: number) => {
-        if (isRender(uid) && reason === USER_OFFLINE_QUIT && deliveredTrackRef.current) handleEnded("render_left");
-      });
-      engine.on("connectionStatusChange", (status: number) => {
-        if (status === AliRtc.AliRtcConnectionStatus.AliRtcConnectionStatusFailed) handleEnded("connection_failed");
-      });
-      engine.on("occurError", (err: any) => {
-        console.error("[useViduRealtime] engine error", err);
-        setError("Studio connection problem. If the video stops, reconnect.");
-      });
-
-      engine.setDefaultSubscribeAllRemoteAudioStreams(false);
-      // Only ever set for the rear camera: a facing constraint can't be met by a desktop webcam.
-      if (facing === "rear") {
-        try { await engine.setCameraCapturerConfiguration({ cameraDirection: CAMERA_REAR }); } catch { /* keep the default camera */ }
-      }
-
-      // Don't add enableLocalVideo(true) here: it reintroduced a stuck-on-connecting hang in live testing.
+      let prepared: { AliRtc: typeof import("aliyun-rtc-sdk"); engine: any };
       try {
-        await withTimeout(engine.startPreview(), PREVIEW_TIMEOUT_MS, "Could not access your camera. Check camera permissions and try again.");
+        prepared = await enginePrep;
       } catch (previewErr) {
         console.error("[useViduRealtime] startPreview failed", previewErr);
         throw previewErr;
       }
+      const { AliRtc, engine } = prepared;
 
       // startPreview() opens only the camera; the SDK opens the microphone when it joins and
       // publishes. Call mode turns that off first so the phone's calling app keeps the mic.
@@ -581,6 +631,7 @@ export function useViduRealtime() {
         try { await engine.publishLocalAudioStream(false); } catch { /* noop */ }
       }
       await withTimeout(engine.joinChannel(authInfo, "eliteswap-user"), JOIN_TIMEOUT_MS, "Connection timed out");
+      marks.joined = performance.now();
       if (cameraOnly) {
         try { engine.stopAudioCapture(); } catch { /* noop */ }
       }
@@ -615,12 +666,18 @@ export function useViduRealtime() {
       };
     } catch (err: any) {
       endingRef.current = true;
+      aborted = true;
       stopTimers();
       controlRef.current?.hangup();
       controlRef.current = null;
       if (relayingRef.current) { relayingRef.current = false; relayEndedAtRef.current = Date.now(); }
       await releaseEngine(engineRef.current);
       engineRef.current = null;
+      // The camera may still be opening (e.g. the stream request failed first): release it once it does.
+      void enginePrep?.then(({ engine: late }) => {
+        if (engineRef.current === late) engineRef.current = null;
+        return releaseEngine(late);
+      }, () => { /* never opened */ });
       setError(brandMessage(err?.message, CONNECT_FAILED));
       setConnectionState("disconnected");
       throw err;
@@ -736,6 +793,8 @@ export function useViduRealtime() {
     disconnect,
     switchReference,
     flipCamera,
+    /** Timing marks of the latest connect attempt (for the studio's connect log). */
+    getConnectTimings: () => timingsRef.current,
     backgroundState,
     startBackground,
     stopBackground,
