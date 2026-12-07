@@ -38,7 +38,9 @@ export default function Pricing() {
   }, []);
 
   const bestSale = Math.max(0, ...plans.map((p) => salePercent(p)));
-  const saleEnd = formatSaleEnd(plans.find((p) => salePercent(p) > 0)?.promo_ends_at ?? null);
+  const salePlan = plans.find((p) => salePercent(p) > 0);
+  const saleEnd = formatSaleEnd(salePlan?.promo_ends_at ?? null);
+  const saleLabel = salePlan?.promo_label || "Sale";
   const bestAnnualSaving = Math.max(0, ...plans.map((p) => annualSavingsPercent(p) ?? 0)) || null;
 
 
@@ -61,7 +63,7 @@ export default function Pricing() {
         <div className="text-center space-y-4">
           {bestSale > 0 && (
             <div className="inline-block rounded-full border border-emerald-500/40 bg-emerald-500/10 px-4 py-1.5 text-sm font-heading font-semibold text-emerald-400">
-              Elite Sale: up to {bestSale}% off every plan{saleEnd ? ` · ends ${saleEnd}` : ""}
+              {saleLabel}: up to {bestSale}% off every plan{saleEnd ? ` · ends ${saleEnd}` : ""}
             </div>
           )}
           <h1 className="text-4xl md:text-5xl font-heading font-bold text-foreground">Choose Your Plan</h1>
