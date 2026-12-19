@@ -135,18 +135,40 @@ Deno.serve(async (req) => {
     if (!pKey || !sessionId) {
       return json({ code: "BAD_REQUEST", message: "p_key and p_session_id are required" }, 400);
     }
+
+    const admin = createClient(SUPABASE_URL, SERVICE, { auth: { persistSession: false } });
+
+    // Every return below that isn't a started stream goes through here. For the main stream it
+    // closes the studio session at no charge: no stream reached the user, and Vidu bills nothing
+    // for a session it refused to create. Without this, each failed connect cost the user 35 s
+    // (found 2026-12-19, when the Vidu account ran out of credit). fail_studio_session_start()
+    // re-checks that this user holds the session and that it has never had a stream, so a caller
+    // can't use it to end a running session for free. The Elite AI background is a second
+    // stream on top of a running one, so its failures leave the session alone.
+    const fail = async (body: { code: string; message: string }, status: number) => {
+      if (editingType === "subject_replacement") {
+        try {
+          const { error } = await admin.rpc("fail_studio_session_start", {
+            p_user_id: userId, p_session_id: sessionId, p_reason: body.code,
+          });
+          if (error) console.error("[mint-vidu-rtc-session] fail_studio_session_start failed", error.message);
+        } catch (e) {
+          console.error("[mint-vidu-rtc-session] fail_studio_session_start threw", e);
+        }
+      }
+      return json(body, status);
+    };
     // Must be inline base64, NOT a hosted URL -- Vidu's external-URL fetch
     // path is confirmed broken server-side (see header comment). A plain
     // http(s):// URL would pass this check but reliably 500 at Vidu, so
     // reject it early with a clear reason instead of spending a pooled key
     // on a doomed request.
     if (!imageDataUri || typeof imageDataUri !== "string" || !imageDataUri.startsWith("data:image/")) {
-      return json({ code: "BAD_REQUEST", message: "image_url must be an inline data:image/...;base64,... URI" }, 400);
+      return await fail({ code: "BAD_REQUEST", message: "image_url must be an inline data:image/...;base64,... URI" }, 400);
     }
     const rtmpUrls = parseRtmpUrls(body?.rtmp_urls);
-    if (!Array.isArray(rtmpUrls)) return json({ code: "RTMP_INVALID", message: rtmpUrls.error }, 400);
+    if (!Array.isArray(rtmpUrls)) return await fail({ code: "RTMP_INVALID", message: rtmpUrls.error }, 400);
 
-    const admin = createClient(SUPABASE_URL, SERVICE, { auth: { persistSession: false } });
 
 
     // Everything this request has to check is independent, so it's fetched in one round of
@@ -192,20 +214,20 @@ Deno.serve(async (req) => {
     // The free-trial watermark is drawn by the studio page, so a direct stream would go out
     // without it: Go live is for paid keys.
     if (rtmpUrls.length && !isAdmin && !GO_LIVE_FOR_ALL) {
-      return json({ code: "RTMP_NOT_AVAILABLE", message: "Go live isn't available on your account yet. Switch it off under Go live to connect." }, 403);
+      return await fail({ code: "RTMP_NOT_AVAILABLE", message: "Go live isn't available on your account yet. Switch it off under Go live to connect." }, 403);
     }
     if (rtmpUrls.length && (sessionRow as any).is_trial && !isAdmin) {
-      return json({ code: "RTMP_NOT_ON_TRIAL", message: "Go live is available on paid plans. Switch it off under Go live to use your free trial." }, 403);
+      return await fail({ code: "RTMP_NOT_ON_TRIAL", message: "Go live is available on paid plans. Switch it off under Go live to use your free trial." }, 403);
     }
 
     if ((configRes.data as any)?.active_provider !== "vidu") {
-      return json({ code: "PROVIDER_MISMATCH", message: "The studio was just updated. Reload the page and connect again." }, 409);
+      return await fail({ code: "PROVIDER_MISMATCH", message: "The studio was just updated. Reload the page and connect again." }, 409);
     }
 
     const { data: poolRow, error: poolErr } = poolRes;
-    if (poolErr) return json({ code: "DB_ERROR", message: poolErr.message }, 500);
+    if (poolErr) return await fail({ code: "DB_ERROR", message: poolErr.message }, 500);
     const activePool = (poolRow ?? []) as { id: string; vidu_api_key: string }[];
-    if (activePool.length === 0) return json({ code: "NO_SHARED_KEY_AVAILABLE", message: "The studio is briefly at capacity. Please try again in a few minutes." }, 503);
+    if (activePool.length === 0) return await fail({ code: "NO_SHARED_KEY_AVAILABLE", message: "The studio is briefly at capacity. Please try again in a few minutes." }, 503);
     const chosen = activePool[Math.floor(Math.random() * activePool.length)];
     const viduKey = chosen.vidu_api_key;
 
@@ -226,7 +248,7 @@ Deno.serve(async (req) => {
       });
     } catch (fetchErr) {
       console.error("[mint-vidu-rtc-session] Vidu request failed", fetchErr);
-      return json({ code: "VIDU_UNREACHABLE", message: "The studio couldn't reach its video service. Please try again in a moment." }, 502);
+      return await fail({ code: "VIDU_UNREACHABLE", message: "The studio couldn't reach its video service. Please try again in a moment." }, 502);
     }
 
     const viduBody = await viduRes.json().catch(() => null);
@@ -238,22 +260,22 @@ Deno.serve(async (req) => {
       // CreditInsufficient means the pooled key's account is out of balance -- surface it
       // distinctly so an admin sees "top up Vidu" rather than a generic failure.
       if (viduBody?.reason === "CreditInsufficient") {
-        return json({ code: "VIDU_CREDIT_INSUFFICIENT", message: "The studio is briefly at capacity. Please try again in a few minutes." }, 502);
+        return await fail({ code: "VIDU_CREDIT_INSUFFICIENT", message: "The studio is briefly at capacity. Please try again in a few minutes." }, 502);
       }
       // 429 = the Vidu account is running its maximum number of simultaneous streams (5 per account).
       if (viduRes.status === 429) {
-        return json({ code: "VIDU_BUSY", message: "The studio is busy right now. Please try again in a minute." }, 503);
+        return await fail({ code: "VIDU_BUSY", message: "The studio is busy right now. Please try again in a minute." }, 503);
       }
       if (viduRes.status === 400 && rtmpUrls.length && /rtmp/i.test(`${viduBody?.reason} ${viduBody?.message}`)) {
-        return json({ code: "RTMP_INVALID", message: "Your streaming server URL or stream key wasn't accepted. Check it under Go live and try again." }, 400);
+        return await fail({ code: "RTMP_INVALID", message: "Your streaming server URL or stream key wasn't accepted. Check it under Go live and try again." }, 400);
       }
-      return json({ code: "VIDU_ERROR", message: "The studio couldn't start your session. Please try again." }, 502);
+      return await fail({ code: "VIDU_ERROR", message: "The studio couldn't start your session. Please try again." }, 502);
     }
 
     const rtc = viduBody.rtc || {};
     if (!rtc.token || !rtc.user_id || !rtc.app_id || !rtc.channel_id) {
       console.error("[mint-vidu-rtc-session] Vidu response missing rtc credentials", Object.keys(viduBody), Object.keys(rtc));
-      return json({ code: "VIDU_ERROR", message: "The studio couldn't start your session. Please try again." }, 502);
+      return await fail({ code: "VIDU_ERROR", message: "The studio couldn't start your session. Please try again." }, 502);
     }
 
     // Both writes are independent, so they run together. Neither may block the stream.
