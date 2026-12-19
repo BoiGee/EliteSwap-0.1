@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { AlertTriangle, ArrowLeftRight, KeyRound, Lock, ShieldAlert, Sparkles, Unlock } from "lucide-react";
+import { ViduCreditCard } from "@/components/admin/ViduCreditPanel";
 
 interface LockState {
   studio_locked: boolean;
@@ -534,6 +535,8 @@ export default function DecartPoolManager() {
           No active Vidu keys, and Vidu is the active provider: every studio connection attempt will fail right now.
         </div>
       )}
+
+      <ViduCreditCard />
 
       <div className="glass neon-border rounded-xl p-4 text-center max-w-[180px] space-y-1">
         <div className="text-2xl font-heading font-bold text-foreground">{activeViduCount}</div>

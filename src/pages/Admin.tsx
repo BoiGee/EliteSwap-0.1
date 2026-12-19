@@ -44,6 +44,7 @@ import { useSupportChatNotifications } from "@/hooks/useSupportChatNotifications
 import { isDevAdminOverrideEnabled } from "@/lib/devAdmin";
 import NotificationBell from "@/components/NotificationBell";
 import AdminAlertStatus from "@/components/admin/AdminAlertStatus";
+import { ViduCreditBanner } from "@/components/admin/ViduCreditPanel";
 
 interface Profile {
   user_id: string;
@@ -440,6 +441,7 @@ export default function Admin() {
       <div className="px-4 py-2 border-b border-border/60 bg-background/40">
         <AdminAlertStatus />
       </div>
+      {isAdmin && <ViduCreditBanner onOpen={() => setTab("key_pool")} />}
 
 
 

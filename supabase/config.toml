@@ -41,3 +41,6 @@ verify_jwt = false
 
 [functions.verify-ogateway-payment]
 verify_jwt = false
+
+[functions.check-vidu-credits]
+verify_jwt = false
