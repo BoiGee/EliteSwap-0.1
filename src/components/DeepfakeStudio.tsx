@@ -17,7 +17,7 @@ import { useToast } from "@/hooks/use-toast";
 import { ToastAction } from "@/components/ui/toast";
 import { supabase } from "@/integrations/supabase/client";
 import { obsRelayTopic } from "@/lib/obsTopic";
-import { Monitor, Smartphone, Copy, Download, GripVertical, Zap, TimerOff, ImagePlus, Lock, SwitchCamera, Fullscreen } from "lucide-react";
+import { Monitor, Smartphone, Copy, Download, GripVertical, Zap, TimerOff, ImagePlus, Lock, SwitchCamera, Fullscreen, RefreshCw, Loader2 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useAdmin } from "@/hooks/useAdmin";
 import { ReviewPromptModal } from "./dashboard/ReviewPromptModal";
@@ -104,6 +104,8 @@ export function DeepfakeStudio() {
   }, [apiKey]);
   const [referenceImage, setReferenceImage] = useState<File | null>(null);
   const [referencePreview, setReferencePreview] = useState<string | null>(null);
+  // A new photo is being prepared/sent while live (the panel shows "Switching…" meanwhile).
+  const [switchingPhoto, setSwitchingPhoto] = useState(false);
   const [blockedReason, setBlockedReason] = useState<string | null>(null);
   // Optional textual hints that reinforce hair + outfit transfer from the
   // reference image. Merged into the prompt before the identity-lock suffix
@@ -2366,72 +2368,78 @@ export function DeepfakeStudio() {
       return;
     }
 
-    let file = picked;
-    if (REFERENCE_GATE_ENABLED) {
-      try {
-        const score = await scoreImage(picked);
-        if (score.tier === "blocked") {
-          setBlockedReason(score.reason ?? "This photo can't be used.");
-          return;
-        }
-        // Enhance every accepted upload (pass + marginal). The wider crop now
-        // includes shoulders/torso so Lucy has outfit context to preserve.
+    // Live: the panel shows "Switching…" from the photo check until the new face is accepted.
+    if (viduLive) setSwitchingPhoto(true);
+    try {
+      let file = picked;
+      if (REFERENCE_GATE_ENABLED) {
         try {
-          file = await enhanceImage(picked, score);
-          if (score.tier === "marginal") {
-            toast({
-              title: "Photo optimized",
-              description: "We enhanced your reference for a cleaner swap.",
-            });
+          const score = await scoreImage(picked);
+          if (score.tier === "blocked") {
+            setBlockedReason(score.reason ?? "This photo can't be used.");
+            return;
+          }
+          // Enhance every accepted upload (pass + marginal). The wider crop now
+          // includes shoulders/torso so Lucy has outfit context to preserve.
+          try {
+            file = await enhanceImage(picked, score);
+            if (score.tier === "marginal") {
+              toast({
+                title: "Photo optimized",
+                description: "We enhanced your reference for a cleaner swap.",
+              });
+            }
+          } catch {
+            // Fall through with the original file; enhancement is best-effort.
+            file = picked;
           }
         } catch {
-          // Fall through with the original file; enhancement is best-effort.
+          // Scoring failure shouldn't block upload; proceed with original file.
           file = picked;
         }
-      } catch {
-        // Scoring failure shouldn't block upload; proceed with original file.
-        file = picked;
       }
-    }
 
-    if (viduLive) {
-      const dataUri = await referenceDataUri(file).catch(() => null);
-      if (!dataUri) {
-        toast({ title: "Couldn't read that photo", variant: "destructive" });
+      if (viduLive) {
+        const dataUri = await referenceDataUri(file).catch(() => null);
+        if (!dataUri) {
+          toast({ title: "Couldn't read that photo", variant: "destructive" });
+          return;
+        }
+        const res = await viduRealtime.switchReference(dataUri);
+        if (!res.ok) {
+          toast({ title: "Couldn't switch the photo", description: res.message, variant: "destructive" });
+          return;
+        }
+        // Only update the panel once Vidu accepted it, so it never shows a photo that isn't live.
+        setReferenceImage(file);
+        appliedReferenceRef.current = file;
+        if (referencePreview) URL.revokeObjectURL(referencePreview);
+        setReferencePreview(URL.createObjectURL(file));
+        toast({ title: "Character switched", description: "The new face shows in the output within a few seconds." });
         return;
       }
-      toast({ title: "Switching character…", description: "The new face appears in a few seconds." });
-      const res = await viduRealtime.switchReference(dataUri);
-      if (!res.ok) {
-        toast({ title: "Couldn't switch the photo", description: res.message, variant: "destructive" });
-        return;
-      }
-      // Only update the panel once Vidu accepted it, so it never shows a photo that isn't live.
+
       setReferenceImage(file);
-      appliedReferenceRef.current = file;
-      if (referencePreview) URL.revokeObjectURL(referencePreview);
-      setReferencePreview(URL.createObjectURL(file));
-      return;
-    }
+      appliedReferenceRef.current = null;
+      const url = URL.createObjectURL(file);
+      setReferencePreview(url);
 
-    setReferenceImage(file);
-    appliedReferenceRef.current = null;
-    const url = URL.createObjectURL(file);
-    setReferencePreview(url);
-
-    const applyPrompt = buildPrompt("Apply this face to the person, preserving their motion and expressions");
-    if (connectionState === "connected" || connectionState === "generating") {
-      await applyStudioRequest({
-        prompt: applyPrompt,
-        image: file,
-        enhance: true,
-        mode: studioMode,
-      });
-      appliedReferenceRef.current = file;
-      toast({ title: "Face swap active!", description: "Your webcam motion now drives the reference face in realtime." });
-      void verifyReferenceApplied(file);
-    } else {
-      toast({ title: "Reference ready", description: "It will apply automatically as soon as you connect." });
+      const applyPrompt = buildPrompt("Apply this face to the person, preserving their motion and expressions");
+      if (connectionState === "connected" || connectionState === "generating") {
+        await applyStudioRequest({
+          prompt: applyPrompt,
+          image: file,
+          enhance: true,
+          mode: studioMode,
+        });
+        appliedReferenceRef.current = file;
+        toast({ title: "Face swap active!", description: "Your webcam motion now drives the reference face in realtime." });
+        void verifyReferenceApplied(file);
+      } else {
+        toast({ title: "Reference ready", description: "It will apply automatically as soon as you connect." });
+      }
+    } finally {
+      if (viduLive) setSwitchingPhoto(false);
     }
   }, [toast, connectionState, setImage, buildPrompt, verifyReferenceApplied, viduRealtime, referencePreview]);
 
@@ -2872,22 +2880,49 @@ export function DeepfakeStudio() {
               onChange={handleImageUpload}
               className="hidden"
             />
-            {referencePreview ? (
-              <div className="relative group">
-                <img src={referencePreview} alt="Reference" className="w-full aspect-square object-cover rounded-lg border border-primary/30" />
-                <div className="absolute inset-0 bg-primary/5 rounded-lg flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                  <button
-                    onClick={handleClearImage}
-                    className="px-3 py-1.5 rounded-lg bg-destructive/90 text-destructive-foreground text-xs font-heading font-semibold"
-                  >
-                    Remove
-                  </button>
+            {referencePreview ? (() => {
+              // A live session always keeps a photo: it can be changed, not removed. The buttons
+              // sit under the photo (not on hover) so phones can reach them too.
+              const liveSwap = activeProviderRef.current === "vidu" && connectionState !== "disconnected";
+              return (
+                <div className="space-y-2">
+                  <div className="relative">
+                    <img src={referencePreview} alt="Reference" className="w-full aspect-square object-cover rounded-lg border border-primary/30" />
+                    <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-primary/80 text-primary-foreground text-xs font-heading">
+                      Active
+                    </div>
+                    {switchingPhoto && (
+                      <div className="absolute inset-0 rounded-lg bg-background/70 flex flex-col items-center justify-center gap-2 text-xs font-heading text-foreground">
+                        <Loader2 className="w-6 h-6 animate-spin text-primary" />
+                        Switching character…
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="flex-1"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={switchingPhoto}
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                      Change photo
+                    </Button>
+                    {!liveSwap && (
+                      <Button variant="ghost" size="sm" onClick={handleClearImage} disabled={switchingPhoto}>
+                        Remove
+                      </Button>
+                    )}
+                  </div>
+                  {liveSwap && (
+                    <p className="text-xs text-muted-foreground">
+                      You can change the photo while live. The new face appears in a few seconds, without reconnecting.
+                    </p>
+                  )}
                 </div>
-                <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-primary/80 text-primary-foreground text-xs font-heading">
-                  Active
-                </div>
-              </div>
-            ) : (
+              );
+            })() : (
               <button
                 onClick={() => fileInputRef.current?.click()}
                 className="w-full aspect-video rounded-lg border-2 border-dashed border-border hover:border-primary/40 transition-colors flex flex-col items-center justify-center gap-2 text-muted-foreground"
