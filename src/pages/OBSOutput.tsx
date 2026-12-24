@@ -12,6 +12,7 @@ import {
   canUseTrackGenerator,
   canUseWebCodecs,
 } from "@/lib/obsP2P";
+import { codecFromAvcC } from "@/lib/obsFrame";
 
 type BrokerPayload = {
   w: number;
@@ -176,7 +177,8 @@ export default function OBSOutput() {
         },
       });
       videoDecoder.configure({
-        codec: "avc1.42E01F",
+        // The stream's own profile/level (up to 4.0 for 1080p), read from its avcC.
+        codec: codecFromAvcC(configBytes),
         description: configBytes.buffer.slice(
           configBytes.byteOffset,
           configBytes.byteOffset + configBytes.byteLength,
@@ -449,6 +451,8 @@ export default function OBSOutput() {
           role: "viewer",
           h264: canDecodeH264,
           p2p: !forceBroker,
+          // Decodes the studio's 1080p (H.264 level 4.0) direct stream; older pages get 720p.
+          hd: true,
           viewerId,
         });
         // If P2P doesn't open in 3 s, give up and stay on broker.
@@ -463,6 +467,7 @@ export default function OBSOutput() {
                 role: "viewer",
                 h264: canDecodeH264,
                 p2p: false,
+                hd: true,
                 viewerId,
               });
             }

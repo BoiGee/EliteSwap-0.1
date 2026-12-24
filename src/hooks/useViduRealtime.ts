@@ -2,6 +2,7 @@ import { useRef, useState, useCallback, useEffect } from "react";
 import { FunctionRegion } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import { brandMessage } from "@/lib/brandMessage";
+import { applyCameraShape, cameraShapeConstraints, type CameraShape, type CameraShapeResult } from "@/lib/cameraShape";
 
 // User-facing copy says "studio", never the provider's name (see brandMessage).
 const CONNECT_FAILED = "Couldn't connect to the studio. Please try again.";
@@ -442,6 +443,9 @@ export function useViduRealtime() {
   const relayingRef = useRef(false);
   const relayEndedAtRef = useRef(0);
   const timingsRef = useRef<ConnectTimings | null>(null);
+  // Computers only (set through setInputShape): the shape the camera is cut to before the swap.
+  // Unset = the camera's own shape, which is what phones use.
+  const inputShapeRef = useRef<CameraShape | null>(null);
 
   const stopBackgroundLeg = useCallback(async (reason: string) => {
     const leg = bgLegRef.current;
@@ -561,6 +565,10 @@ export function useViduRealtime() {
         // camera: a desktop webcam can't meet one.
         const capture = (frameRate: number) => ({ frameRate, ...(facing === "rear" ? { cameraDirection: CAMERA_REAR } : {}) });
         try { await engine.setCameraCapturerConfiguration(capture(CAPTURE_FPS)); } catch { /* keep the SDK default */ }
+        // Portrait on a computer: the camera opens already cut to 9:16 (checked after preview).
+        if (inputShapeRef.current === "portrait") {
+          try { await engine.setCameraCapturerConfiguration(cameraShapeConstraints("portrait")); } catch { /* checked below */ }
+        }
         const preview = () => withTimeout(engine.startPreview(), PREVIEW_TIMEOUT_MS, "Could not access your camera. Check camera permissions and try again.");
         // Don't add enableLocalVideo(true) here: it reintroduced a stuck-on-connecting hang in live testing.
         try {
@@ -570,6 +578,12 @@ export function useViduRealtime() {
           if (!/overconstrain|constraint/i.test(`${previewErr?.name} ${previewErr?.message}`)) throw previewErr;
           try { await engine.setCameraCapturerConfiguration(capture(30)); } catch { /* noop */ }
           await preview();
+        }
+        // Read the shape again: the studio may have switched while the camera was opening.
+        const shape = inputShapeRef.current;
+        if (shape) {
+          const res = await applyCameraShape(engine, shape, AliRtc.AliRtcRawDataStreamType.AliRtcSdkStreamTypeCapture);
+          if (!res.ok) console.info("[useViduRealtime] camera stayed landscape; the studio crops portrait instead", res);
         }
         marks.cameraReady = performance.now();
         return { AliRtc, engine };
@@ -702,6 +716,19 @@ export function useViduRealtime() {
     }
   }, []);
 
+  // Computers: cut the camera to the studio's orientation before it reaches the swap, so the
+  // output itself comes back portrait or landscape. Remembered for the next connect; applied
+  // at once to a camera that's already open.
+  const setInputShape = useCallback(async (shape: CameraShape): Promise<CameraShapeResult> => {
+    inputShapeRef.current = shape;
+    const engine = engineRef.current;
+    if (!engine || endingRef.current) return { ok: true };
+    const { AliRtcRawDataStreamType } = await loadAliRtc();
+    const res = await applyCameraShape(engine, shape, AliRtcRawDataStreamType.AliRtcSdkStreamTypeCapture);
+    if (!res.ok) console.info("[useViduRealtime] camera stayed landscape; the studio crops portrait instead", res);
+    return res;
+  }, []);
+
   // Change the reference photo (and optionally the editing mode) without reconnecting.
   // The picture switches within a few seconds; no extra Vidu charge.
   const switchReference = useCallback(async (imageDataUri: string, editingType?: string) => {
@@ -793,6 +820,7 @@ export function useViduRealtime() {
     disconnect,
     switchReference,
     flipCamera,
+    setInputShape,
     /** Timing marks of the latest connect attempt (for the studio's connect log). */
     getConnectTimings: () => timingsRef.current,
     backgroundState,

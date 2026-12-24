@@ -5,8 +5,10 @@ import { isPhone, inAppBrowser, isIOS } from "@/lib/device";
 import { brandMessage } from "@/lib/brandMessage";
 import { referenceDataUri } from "@/lib/referenceUpload";
 import { GoLivePanel } from "./studio/GoLivePanel";
+import { ObsOrientationPanel, useObsOrientationSync } from "./studio/ObsOrientationSync";
 import { loadGoLiveSettings, goLiveProblem, goLiveRtmpUrl, goLivePlatformLabel, type GoLiveSettings } from "@/lib/goLive";
 import { VideoDisplay, type Orientation } from "./VideoDisplay";
+import { obsEncodePlan, OBS_FPS, OBS_LONG_SIDE_COMPAT, OBS_LONG_SIDE_HD, type ObsEncodePlan } from "@/lib/obsFrame";
 import { CharacterPresets } from "./CharacterPresets";
 import { CryptoPayment } from "./CryptoPayment";
 import { Button } from "./ui/button";
@@ -138,6 +140,8 @@ export function DeepfakeStudio() {
   const [obsEnabled, setObsEnabled] = useState(false);
   // Live broadcast status surfaced in the OBS panel so users see when frames flow.
   const [obsViewerCount, setObsViewerCount] = useState(0);
+  // Turns OBS's canvas (and the Virtual Camera calls receive) with the studio's orientation.
+  const obsSync = useObsOrientationSync(orientation, obsEnabled && obsViewerCount > 0);
   // Active broadcast codec ("h264" or "jpeg") + rolling encode latency, for telemetry.
   const [obsCodec, setObsCodec] = useState<"h264" | "jpeg" | null>(null);
   const [obsEncodeMs, setObsEncodeMs] = useState<number | null>(null);
@@ -922,11 +926,12 @@ export function DeepfakeStudio() {
       cleanupFns.push(() => supabase.removeChannel(signalingChannel));
 
       // ---- Shared encoder state ----
-      const LANDSCAPE = { w: 854, h: 480 };
-      const PORTRAIT = { w: 480, h: 854 };
-      // Mutable so an orientation flip can rebuild the encoder at the new size.
-      let encW = orientationRef.current === "portrait" ? PORTRAIT.w : LANDSCAPE.w;
-      let encH = orientationRef.current === "portrait" ? PORTRAIT.h : LANDSCAPE.h;
+      // The OBS frame keeps the swap's own resolution, cropped to the chosen orientation
+      // (obsEncodePlan). It's worked out from each frame, so an orientation flip, a quality
+      // change or an HD-capable OBS page joining rebuilds the encoder at the new size.
+      let plan: ObsEncodePlan | null = null;
+      let encW = 0;
+      let encH = 0;
       const BACKPRESSURE_HIGH = 256 * 1024;
       const BACKPRESSURE_LOW = 64 * 1024;
 
@@ -943,24 +948,12 @@ export function DeepfakeStudio() {
         }
         return p2pCropCtx;
       };
-      /** Center-crop into a new VideoFrame at (encW, encH). Closes the source. */
-      const cropP2PFrame = (frame: VideoFrame): VideoFrame | null => {
-        const sw = frame.displayWidth || frame.codedWidth;
-        const sh = frame.displayHeight || frame.codedHeight;
+      /** Crop to the plan's rectangle in a new VideoFrame at (encW, encH). Closes the source. */
+      const cropP2PFrame = (frame: VideoFrame, p: ObsEncodePlan): VideoFrame | null => {
         const ctx = ensureP2PCrop(encW, encH);
         if (!ctx || !p2pCropCanvas) { try { frame.close(); } catch {} return null; }
-        const targetAR = encW / encH;
-        const srcAR = sw / sh;
-        let sx = 0, sy = 0, scw = sw, sch = sh;
-        if (srcAR > targetAR) {
-          scw = Math.round(sh * targetAR);
-          sx = Math.round((sw - scw) / 2);
-        } else if (srcAR < targetAR) {
-          sch = Math.round(sw / targetAR);
-          sy = Math.round((sh - sch) / 2);
-        }
         try {
-          ctx.drawImage(frame as unknown as CanvasImageSource, sx, sy, scw, sch, 0, 0, encW, encH);
+          ctx.drawImage(frame as unknown as CanvasImageSource, p.sx, p.sy, p.sw, p.sh, 0, 0, encW, encH);
         } catch {
           try { frame.close(); } catch {}
           return null;
@@ -993,8 +986,14 @@ export function DeepfakeStudio() {
         // then, P-frames for this peer are dropped (they'd be undecodable).
         awaitingKeyframe: boolean;
         timeoutHandle: ReturnType<typeof setTimeout> | null;
+        // The OBS page decodes above 720p (it advertises `hd`; older pages don't).
+        hd: boolean;
       };
       const peers = new Map<string, Peer>();
+      const longSideCap = () => {
+        const open = Array.from(peers.values()).filter((p) => p.opened && p.running);
+        return open.length > 0 && open.every((p) => p.hd) ? OBS_LONG_SIDE_HD : OBS_LONG_SIDE_COMPAT;
+      };
 
       // ---- Pre-warmed PC: starts ICE gathering immediately, gets promoted to
       //      the first viewer's PC when one arrives. (Plan N5)
@@ -1020,7 +1019,7 @@ export function DeepfakeStudio() {
 
       // ---- Encoder lifecycle ----
       const setupEncoder = () => {
-        if (sharedEncoder) return;
+        if (sharedEncoder || !plan) return;
         try {
           sharedEncoder = new VideoEncoder({
             output: (chunk, meta) => {
@@ -1090,11 +1089,11 @@ export function DeepfakeStudio() {
             },
           });
           sharedEncoder.configure({
-            codec: "avc1.42E01F",
+            codec: plan.codec,
             width: encW,
             height: encH,
-            bitrate: 1_500_000,
-            framerate: 20,
+            bitrate: plan.bitrate,
+            framerate: OBS_FPS,
             latencyMode: "realtime",
             hardwareAcceleration: "prefer-hardware",
             avc: { format: "avc" },
@@ -1137,15 +1136,38 @@ export function DeepfakeStudio() {
             const { value: frame, done } = await sharedReader.read();
             if (done) break;
             if (!frame) continue;
+            // The OBS frame for this source frame. A new size or codec (orientation flip,
+            // quality change, HD page joining) rebuilds the encoder; every peer then waits for
+            // the next keyframe, whose config re-initialises its decoder at the new size.
+            const want = obsEncodePlan(
+              frame.displayWidth || frame.codedWidth,
+              frame.displayHeight || frame.codedHeight,
+              orientationRef.current,
+              longSideCap(),
+            );
+            if (!plan || want.w !== plan.w || want.h !== plan.h || want.codec !== plan.codec) {
+              try { sharedEncoder?.close(); } catch {}
+              sharedEncoder = null;
+              sharedEncoderConfig = null;
+              plan = want;
+              encW = want.w;
+              encH = want.h;
+              for (const p of peers.values()) p.awaitingKeyframe = true;
+              forceKeyframePending = true;
+              setupEncoder();
+              setObsBitrateKbps(Math.round(want.bitrate / 1000));
+            } else {
+              plan = want; // same size; the crop rectangle may still have moved
+            }
             if (!sharedEncoder || sharedEncoder.state !== "configured") {
               frame.close();
               continue;
             }
-            // Portrait: crop the source to 9:16 before encoding (closes original).
-            // Landscape: zero-copy fast path (frame goes straight to encoder).
+            // A crop (portrait from a landscape swap) goes through the canvas; a whole frame
+            // goes straight to the encoder, which scales it if needed.
             let encFrame: VideoFrame | null = frame;
-            if (orientationRef.current === "portrait") {
-              encFrame = cropP2PFrame(frame);
+            if (!plan.fullFrame) {
+              encFrame = cropP2PFrame(frame, plan);
               if (!encFrame) continue;
             }
             const wantKey = forceKeyframePending;
@@ -1229,7 +1251,7 @@ export function DeepfakeStudio() {
           if (debugMode) console.log("[p2p] dc opened for viewer", viewerId);
           setObsTransport("p2p");
           setObsCodec("h264");
-          setObsBitrateKbps(1500);
+          if (plan) setObsBitrateKbps(Math.round(plan.bitrate / 1000));
           // Force a keyframe so this peer can start decoding immediately.
           forceKeyframePending = true;
           // Track presence so the broker effect knows to stop sending frames
@@ -1261,7 +1283,7 @@ export function DeepfakeStudio() {
 
       // ---- Peer creation: promote the warmed PC for the first viewer; build
       //      a fresh PC for subsequent viewers (and warm a new one for the next). ----
-      const ensurePeer = (viewerId: string): Peer => {
+      const ensurePeer = (viewerId: string, hd = false): Peer => {
         const existing = peers.get(viewerId);
         if (existing) return existing;
 
@@ -1290,6 +1312,7 @@ export function DeepfakeStudio() {
           sendPaused: false,
           awaitingKeyframe: true,
           timeoutHandle: null,
+          hd,
         };
         peers.set(viewerId, peer);
 
@@ -1306,8 +1329,8 @@ export function DeepfakeStudio() {
         return peer;
       };
 
-      const startNegotiation = async (viewerId: string) => {
-        const peer = ensurePeer(viewerId);
+      const startNegotiation = async (viewerId: string, hd = false) => {
+        const peer = ensurePeer(viewerId, hd);
         try {
           // If this PC was just promoted from the warmed slot, it already has
           // a localDescription from the pre-warm offer. Re-create to get a
@@ -1335,7 +1358,7 @@ export function DeepfakeStudio() {
       const onPresenceSync = () => {
         const state = signalingChannel.presenceState() as Record<
           string,
-          Array<{ role?: string; h264?: boolean; p2p?: boolean; viewerId?: string }>
+          Array<{ role?: string; h264?: boolean; p2p?: boolean; hd?: boolean; viewerId?: string }>
         >;
         const viewers = Object.values(state)
           .flat()
@@ -1344,7 +1367,7 @@ export function DeepfakeStudio() {
           const vid = v.viewerId!;
           if (!peers.has(vid)) {
             if (debugMode) console.log("[p2p] new viewer", vid);
-            void startNegotiation(vid);
+            void startNegotiation(vid, v.hd === true);
           }
         }
         // Drop peers whose viewer has gone away.
@@ -1381,25 +1404,11 @@ export function DeepfakeStudio() {
         }
       });
 
-      // Mid-broadcast orientation flip: rebuild encoder at new size, drop the
-      // cached avcC, and force a keyframe so every peer's decoder re-inits.
-      const onP2POrientationChange = () => {
-        const next = orientationRef.current === "portrait" ? PORTRAIT : LANDSCAPE;
-        if (next.w === encW && next.h === encH) return;
-        encW = next.w;
-        encH = next.h;
-        try { sharedEncoder?.close(); } catch {}
-        sharedEncoder = null;
-        sharedEncoderConfig = null;
-        for (const p of peers.values()) p.awaitingKeyframe = true;
-        forceKeyframePending = true;
-        // Pump will lazily call setupEncoder() on its next iteration.
-      };
-      orientationListenersRef.current.add(onP2POrientationChange);
+      // A mid-broadcast orientation flip needs no handler here: the pump works out the
+      // frame size from every frame and rebuilds the encoder when it changes.
 
       cleanupFns.push(() => {
         pumpRunning = false;
-        orientationListenersRef.current.delete(onP2POrientationChange);
         for (const vid of Array.from(peers.keys())) tearDownPeer(vid, "effect-cleanup");
         try { sharedReader?.cancel(); } catch {}
         sharedReader = null;
@@ -1448,6 +1457,13 @@ export function DeepfakeStudio() {
   // rather than a guessed implementation.
   const viduRealtime = useViduRealtime();
   const activeProviderRef = useRef<"decart" | "vidu">("decart");
+  // Computers: the webcam is cut to the picked orientation before the swap, so portrait comes
+  // back from the AI as a real portrait picture (sent whole to OBS and calls) instead of a
+  // landscape one the studio crops. Phones keep the camera's own shape (held upright = portrait).
+  const { setInputShape } = viduRealtime;
+  useEffect(() => {
+    if (!onPhone) void setInputShape(orientation);
+  }, [onPhone, orientation, setInputShape]);
   // Elite AI background: applies the active background through a second Vidu stream once the
   // character swap is live, switches it in place when another background is picked, and stops
   // it when the background is turned off. A failure isn't retried for the same image in the
@@ -3101,6 +3117,7 @@ export function DeepfakeStudio() {
                 Download .url
               </Button>
             </div>
+            <ObsOrientationPanel obs={obsSync} orientation={orientation} />
           </div>
           )}
 
