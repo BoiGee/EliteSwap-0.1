@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MonitorSmartphone } from "lucide-react";
+import { AlertTriangle, CheckCircle2, MonitorSmartphone } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { ToastAction } from "@/components/ui/toast";
 import { useToast } from "@/hooks/use-toast";
-import { ObsConnection, ObsError, OBS_DEFAULT_PORT, applyObsOrientation, type Orientation } from "@/lib/obsControl";
+import { ObsConnection, ObsError, OBS_DEFAULT_PORT, applyObsOrientation, orientationOf, type Orientation } from "@/lib/obsControl";
+
+/** Size of the studio's output page as OBS shows it (reported by the page from inside OBS). */
+export interface ObsView { w: number; h: number }
 
 // Keeps OBS's canvas (and so the Virtual Camera that video-calling apps receive) in the
 // studio's orientation. Video calls get the shape of OBS's canvas, not of the studio's frame:
@@ -57,7 +61,18 @@ export interface ObsSync {
   disconnect: () => void;
 }
 
-export function useObsOrientationSync(orientation: Orientation, obsLive: boolean): ObsSync {
+/** OBS's frame doesn't have the studio's shape: calls get the picture boxed in black bars. */
+export function obsMismatch(orientation: Orientation, obsView: ObsView | null): Orientation | null {
+  if (!obsView || obsView.w === obsView.h) return null;
+  const shape = orientationOf(obsView.w, obsView.h);
+  return shape === orientation ? null : shape;
+}
+
+/**
+ * @param obsView the output page's size inside OBS (null when no page is open in OBS)
+ * @param onShowSetup opens the OBS panel at this section (from the mismatch warning)
+ */
+export function useObsOrientationSync(orientation: Orientation, obsView: ObsView | null, onShowSetup?: () => void): ObsSync {
   const { toast } = useToast();
   const saved = useRef(loadSaved());
   const [port, setPort] = useState(saved.current?.port ?? OBS_DEFAULT_PORT);
@@ -76,7 +91,7 @@ export function useObsOrientationSync(orientation: Orientation, obsLive: boolean
   const orientationRef = useRef(orientation);
   orientationRef.current = orientation;
   const queue = useRef<Promise<void>>(Promise.resolve());
-  const hintShown = useRef(false);
+  const warnedFor = useRef<Orientation | null>(null);
 
   // One change at a time, always to the orientation current when it runs.
   const schedule = useCallback((c: ObsConnection) => {
@@ -88,10 +103,11 @@ export function useObsOrientationSync(orientation: Orientation, obsLive: boolean
         setCanvas(res.canvas);
         setError(null);
         if (res.changed) {
+          // A call app keeps the camera size it opened with and stretches anything else into it,
+          // so it needs the camera reopened to take the new shape.
           toast({
             title: `OBS switched to ${target}`,
-            description: `Canvas ${res.canvas}, Virtual Camera ${res.output}.` +
-              (res.virtualCamRestarted ? " The Virtual Camera restarted: if your call still shows the old shape, turn your camera off and on in the call." : ""),
+            description: `Virtual Camera now ${res.output}. In your call, turn your camera off and on once so it takes the new shape (until then it can look stretched).`,
           });
         }
       } catch (e) {
@@ -156,15 +172,25 @@ export function useObsOrientationSync(orientation: Orientation, obsLive: boolean
     if (conn && sync) schedule(conn);
   }, [conn, sync, orientation, schedule]);
 
-  // OBS is showing the swap but isn't connected: say once why a call would stay landscape.
+  // OBS shows the swap in a frame of the other shape and the studio can't turn it: say so once
+  // per orientation, with the way to fix it. (Connected, the switch above handles it.)
+  const mismatch = obsMismatch(orientation, obsView);
   useEffect(() => {
-    if (conn || !obsLive || orientation !== "portrait" || hintShown.current) return;
-    hintShown.current = true;
-    toast({
-      title: "Calls follow OBS's canvas",
-      description: "Video calls get the shape of OBS's canvas. If yours is landscape, calls stay landscape: connect OBS in the OBS panel and the studio will turn it for you.",
-    });
-  }, [conn, obsLive, orientation, toast]);
+    if (!mismatch) { warnedFor.current = null; return; }
+    if (conn || warnedFor.current === orientation) return;
+    // Give a just-made manual change in OBS a moment to report its new size.
+    const t = setTimeout(() => {
+      warnedFor.current = orientation;
+      toast({
+        title: `OBS is still ${mismatch}`,
+        description: orientation === "portrait"
+          ? "Calls will show your portrait picture in the middle with black bars at the sides. Connect OBS once and the studio turns it for you, or set it by hand."
+          : "Calls will show your landscape picture with black bars above and below. Connect OBS once and the studio turns it for you, or set it by hand.",
+        action: onShowSetup ? <ToastAction altText="Show OBS setup" onClick={onShowSetup}>Show me</ToastAction> : undefined,
+      });
+    }, 2500);
+    return () => clearTimeout(t);
+  }, [mismatch, conn, orientation, onShowSetup, toast]);
 
   return {
     connected: !!conn, connecting, obsVersion: conn?.obsVersion ?? null, canvas, error, sync, port, password,
@@ -173,9 +199,10 @@ export function useObsOrientationSync(orientation: Orientation, obsLive: boolean
 }
 
 /** The OBS panel's "Portrait in video calls" section. */
-export function ObsOrientationPanel({ obs, orientation }: { obs: ObsSync; orientation: Orientation }) {
+export function ObsOrientationPanel({ obs, orientation, obsView }: { obs: ObsSync; orientation: Orientation; obsView: ObsView | null }) {
+  const mismatch = obsMismatch(orientation, obsView);
   return (
-    <div className="rounded-lg border border-border/60 bg-muted/10 p-3 space-y-2">
+    <div id="obs-orientation" className="rounded-lg border border-border/60 bg-muted/10 p-3 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <div className="text-xs font-heading font-semibold text-foreground flex items-center gap-1.5">
           <MonitorSmartphone className="w-3.5 h-3.5 text-primary" /> Portrait &amp; landscape in video calls
@@ -184,6 +211,19 @@ export function ObsOrientationPanel({ obs, orientation }: { obs: ObsSync; orient
           <span className="text-[10px] font-heading text-success">Connected{obs.obsVersion ? ` · OBS ${obs.obsVersion}` : ""}</span>
         )}
       </div>
+      {obsView && (mismatch ? (
+        <div className="flex gap-2 rounded-md border border-warning/40 bg-warning/10 p-2 text-[11px] leading-snug text-foreground">
+          <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-warning" />
+          <span>
+            OBS is still {mismatch} ({obsView.w}x{obsView.h}), so calls get your {orientation} picture boxed in black bars.
+            {obs.connected ? " Turn on Switch OBS with the studio below." : " Connect OBS below (one-time) or set it by hand."}
+          </span>
+        </div>
+      ) : (
+        <p className="flex items-center gap-1.5 text-[11px] text-success">
+          <CheckCircle2 className="w-3.5 h-3.5" /> OBS is {orientationOf(obsView.w, obsView.h)} ({obsView.w}x{obsView.h}), the same as the studio.
+        </p>
+      ))}
       <p className="text-[11px] text-muted-foreground leading-snug">
         Video-call apps get the shape of OBS's canvas, not the studio's. Connect OBS once and the studio turns OBS and its
         Virtual Camera whenever you switch portrait or landscape.
@@ -241,6 +281,11 @@ export function ObsOrientationPanel({ obs, orientation }: { obs: ObsSync; orient
           </details>
         </div>
       )}
+      <div className="text-[11px] text-muted-foreground leading-snug space-y-0.5 border-t border-border/40 pt-2">
+        <p className="font-heading text-foreground/80">In the call app</p>
+        <p>Pick OBS Virtual Camera as the camera. Other virtual webcams fed from OBS (such as DroidCam) can box the picture into their own landscape size.</p>
+        <p>After OBS turns, switch your camera off and on once in the call. It keeps the old shape until then and can look stretched.</p>
+      </div>
     </div>
   );
 }

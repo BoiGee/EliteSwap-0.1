@@ -142,8 +142,15 @@ export function DeepfakeStudio() {
   const [obsEnabled, setObsEnabled] = useState(false);
   // Live broadcast status surfaced in the OBS panel so users see when frames flow.
   const [obsViewerCount, setObsViewerCount] = useState(0);
+  // Size of the output page as OBS shows it (its browser source), reported by the page itself.
+  // That's the shape calls get, so a mismatch with the studio's orientation is worth a warning.
+  const [obsView, setObsView] = useState<{ w: number; h: number } | null>(null);
+  const showObsSetup = useCallback(() => {
+    setObsPanelOpen(true);
+    setTimeout(() => document.getElementById("obs-orientation")?.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+  }, []);
   // Turns OBS's canvas (and the Virtual Camera calls receive) with the studio's orientation.
-  const obsSync = useObsOrientationSync(orientation, obsEnabled && obsViewerCount > 0);
+  const obsSync = useObsOrientationSync(orientation, obsEnabled ? obsView : null, showObsSetup);
   // Active broadcast codec ("h264" or "jpeg") + rolling encode latency, for telemetry.
   const [obsCodec, setObsCodec] = useState<"h264" | "jpeg" | null>(null);
   const [obsEncodeMs, setObsEncodeMs] = useState<number | null>(null);
@@ -781,9 +788,15 @@ export function DeepfakeStudio() {
     const recomputeCodec = () => {
       const state = channel.presenceState() as Record<
         string,
-        Array<{ role?: string; h264?: boolean; viewerId?: string; servingViewers?: string[] }>
+        Array<{ role?: string; h264?: boolean; viewerId?: string; servingViewers?: string[]; inObs?: boolean; vw?: number; vh?: number }>
       >;
       const flat = Object.values(state).flat();
+      // The output page open inside OBS (not a browser tab) reports OBS's frame size.
+      const inObs = flat.find((p) => p?.role === "viewer" && p.inObs && p.vw && p.vh);
+      setObsView((prev) => {
+        if (!inObs) return null;
+        return prev && prev.w === inObs.vw && prev.h === inObs.vh ? prev : { w: inObs.vw!, h: inObs.vh! };
+      });
       // Plan M: viewers being served via P2P don't count toward the broker
       // viewer set; they receive bytes via DataChannel directly.
       const p2pServed = new Set<string>();
@@ -844,6 +857,7 @@ export function DeepfakeStudio() {
       wakeBrokerLoop();
       orientationListenersRef.current.delete(onOrientationChange);
       setObsViewerCount(0);
+      setObsView(null);
       setObsCodec(null);
       setObsEncodeMs(null);
       setObsBitrateKbps(null);
@@ -3152,7 +3166,7 @@ export function DeepfakeStudio() {
                 Download .url
               </Button>
             </div>
-            <ObsOrientationPanel obs={obsSync} orientation={orientation} />
+            <ObsOrientationPanel obs={obsSync} orientation={orientation} obsView={obsView} />
           </div>
           )}
 

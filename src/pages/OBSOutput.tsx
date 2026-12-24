@@ -442,19 +442,37 @@ export default function OBSOutput() {
       });
     }
 
+    // Advertise capability: H.264 decode + (if not forced off) P2P. Also this page's own size
+    // and whether it runs inside OBS (OBS's browser source defines window.obsstudio): the
+    // source's size is the shape of OBS's frame, so the studio can warn when calls would get
+    // a portrait picture boxed inside a landscape camera.
+    let advertiseP2P = !forceBroker;
+    let subscribed = false;
+    const trackPresence = () => channel.track({
+      joined_at: Date.now(),
+      role: "viewer",
+      h264: canDecodeH264,
+      p2p: advertiseP2P,
+      // Decodes the studio's 1080p (H.264 level 4.0) direct stream; older pages get 720p.
+      hd: true,
+      inObs: typeof (window as Window & { obsstudio?: unknown }).obsstudio !== "undefined",
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      viewerId,
+    });
+    // OBS resizes the page when the source's Width/Height change (also when the studio turns it).
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+    const onResize = () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => { if (subscribed) void trackPresence(); }, 400);
+    };
+    window.addEventListener("resize", onResize);
+
     channel.subscribe(async (s) => {
       if (s === "SUBSCRIBED") {
+        subscribed = true;
         setStatus("waiting for stream");
-        // Advertise capability: H.264 decode + (if not forced off) P2P.
-        await channel.track({
-          joined_at: Date.now(),
-          role: "viewer",
-          h264: canDecodeH264,
-          p2p: !forceBroker,
-          // Decodes the studio's 1080p (H.264 level 4.0) direct stream; older pages get 720p.
-          hd: true,
-          viewerId,
-        });
+        await trackPresence();
         // If P2P doesn't open in 3 s, give up and stay on broker.
         if (!forceBroker) {
           p2pOpenTimeout = setTimeout(() => {
@@ -462,14 +480,8 @@ export default function OBSOutput() {
               console.warn("[p2p] open timeout, staying on broker");
               closeP2P("open-timeout");
               // Re-track without p2p so the studio stops trying.
-              void channel.track({
-                joined_at: Date.now(),
-                role: "viewer",
-                h264: canDecodeH264,
-                p2p: false,
-                hd: true,
-                viewerId,
-              });
+              advertiseP2P = false;
+              void trackPresence();
             }
           }, 3000);
         }
@@ -490,6 +502,8 @@ export default function OBSOutput() {
 
     return () => {
       clearInterval(stallCheck);
+      window.removeEventListener("resize", onResize);
+      if (resizeTimer) clearTimeout(resizeTimer);
       jpegLatest = null;
       try { latestFrame?.close(); } catch {}
       latestFrame = null;
