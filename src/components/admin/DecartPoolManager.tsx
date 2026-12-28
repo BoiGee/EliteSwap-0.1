@@ -9,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useToast } from "@/hooks/use-toast";
 import { AlertTriangle, ArrowLeftRight, KeyRound, Lock, ShieldAlert, Sparkles, Unlock } from "lucide-react";
 import { ViduCreditCard } from "@/components/admin/ViduCreditPanel";
+import { EliteEngineCard } from "@/components/admin/EliteEngineCard";
 
 interface LockState {
   studio_locked: boolean;
@@ -16,7 +17,14 @@ interface LockState {
   locked_at: string | null;
 }
 
-type Provider = "decart" | "vidu";
+type Provider = "decart" | "vidu" | "elite";
+const PROVIDERS: Provider[] = ["decart", "vidu", "elite"];
+const PROVIDER_NAMES: Record<Provider, string> = { decart: "Decart", vidu: "Vidu S2", elite: "Elite Engine" };
+const PROVIDER_SWITCH_NOTES: Record<Provider, string> = {
+  decart: "Every new studio connect will route to Decart. Sessions already running are not interrupted.",
+  vidu: "Every new studio connect will route to Vidu S2. Make sure at least one active Vidu key is in the pool below before switching, or every connect attempt will fail.",
+  elite: "Every new studio connect will route to your own GPUs. Each GPU serves one user at a time; when all are in use, new connects are asked to wait. Set how many GPUs may start on their own in the Elite Engine card first.",
+};
 
 interface PoolRow {
   id: string;
@@ -146,7 +154,7 @@ export default function DecartPoolManager() {
       toast({ title: "Couldn't switch provider", description: error.message, variant: "destructive" });
       return;
     }
-    toast({ title: `Active provider switched to ${provider === "vidu" ? "Vidu S2" : "Decart"}` });
+    toast({ title: `Active provider switched to ${PROVIDER_NAMES[provider]}` });
     setActiveProviderState(((data as any)?.active_provider as Provider) ?? provider);
   };
 
@@ -368,23 +376,22 @@ export default function DecartPoolManager() {
           new connects going forward.
         </p>
         <div className="mt-3 flex items-center gap-3">
-          <span className={`text-xs font-heading px-3 py-1.5 rounded-full ${activeProvider === "decart" ? "bg-primary/20 text-primary" : "bg-muted text-muted-foreground"}`}>
-            Decart {activeProvider === "decart" && "(active)"}
-          </span>
-          <span className={`text-xs font-heading px-3 py-1.5 rounded-full ${activeProvider === "vidu" ? "bg-primary/20 text-primary" : "bg-muted text-muted-foreground"}`}>
-            Vidu S2 {activeProvider === "vidu" && "(active)"}
-          </span>
-          {activeProvider === "decart" ? (
-            <Button size="sm" variant="outline" className="font-heading text-xs" onClick={() => setConfirmProvider("vidu")} disabled={providerSaving}>
-              Switch to Vidu S2
+          {PROVIDERS.map((p) => (
+            <span key={p} className={`text-xs font-heading px-3 py-1.5 rounded-full ${activeProvider === p ? "bg-primary/20 text-primary" : "bg-muted text-muted-foreground"}`}>
+              {PROVIDER_NAMES[p]} {activeProvider === p && "(active)"}
+            </span>
+          ))}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {activeProvider && PROVIDERS.filter((p) => p !== activeProvider).map((p) => (
+            <Button key={p} size="sm" variant="outline" className="font-heading text-xs" onClick={() => setConfirmProvider(p)} disabled={providerSaving}>
+              Switch to {PROVIDER_NAMES[p]}
             </Button>
-          ) : (
-            <Button size="sm" variant="outline" className="font-heading text-xs" onClick={() => setConfirmProvider("decart")} disabled={providerSaving}>
-              Switch to Decart
-            </Button>
-          )}
+          ))}
         </div>
       </div>
+
+      <EliteEngineCard />
 
       <div className={`glass rounded-xl p-4 border ${lockState?.studio_locked ? "border-destructive/50" : "border-border"}`}>
         <h3 className="text-sm font-heading font-semibold text-foreground flex items-center gap-2">
@@ -760,13 +767,11 @@ export default function DecartPoolManager() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="font-heading">
-              Switch the active provider to {confirmProvider === "vidu" ? "Vidu S2" : "Decart"}?
+              Switch the active provider to {confirmProvider && PROVIDER_NAMES[confirmProvider]}?
             </DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            {confirmProvider === "vidu"
-              ? "Every new studio connect will route to Vidu S2 instead of Decart. Make sure at least one active Vidu key is in the pool below before switching, or every connect attempt will fail."
-              : "Every new studio connect will route back to Decart. Sessions currently running on Vidu are not interrupted."}
+            {confirmProvider && PROVIDER_SWITCH_NOTES[confirmProvider]}
           </p>
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirmProvider(null)} className="font-heading text-xs">Cancel</Button>

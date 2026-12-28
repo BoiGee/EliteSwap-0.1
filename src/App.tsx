@@ -13,6 +13,7 @@ import SystemAnnouncementBanner from "./components/SystemAnnouncementBanner";
 import AuthRateLimitBanner from "./components/AuthRateLimitBanner";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import StudioTermsGate from "./components/StudioTermsGate";
+import GoingLiveSoon from "./components/GoingLiveSoon";
 import { capturePartnerCodeFromUrl } from "./lib/partnerCode";
 import { TranslationProvider } from "@/i18n/TranslationProvider";
 import { useEffect } from "react";
@@ -149,9 +150,9 @@ const App = () => (
                   <Route path="/pricing" element={<Pricing />} />
                   <Route path="/auth" element={<Auth />} />
                   <Route path="/reset-password" element={<ResetPassword />} />
-                  <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+                  <Route path="/dashboard" element={<ProtectedRoute><Dashboard /><GoingLiveSoon /></ProtectedRoute>} />
                   <Route path="/admin" element={<ProtectedRoute><Admin /></ProtectedRoute>} />
-                  <Route path="/studio" element={<ProtectedRoute><StudioTermsGate><Index /></StudioTermsGate></ProtectedRoute>} />
+                  <Route path="/studio" element={<ProtectedRoute><StudioTermsGate><Index /><GoingLiveSoon /></StudioTermsGate></ProtectedRoute>} />
                   <Route path="/obs-output" element={<OBSOutput />} />
                   <Route path="/reviews" element={<Reviews />} />
                   <Route path="/unsubscribe" element={<Unsubscribe />} />

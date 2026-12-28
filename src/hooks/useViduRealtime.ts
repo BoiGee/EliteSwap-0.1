@@ -37,6 +37,8 @@ export interface ViduConnectParams {
   onRemoteStream: (stream: MediaStream) => void;
   /** Vidu ended the session on its side (render worker left, server hangup, control lost, no output). */
   onEnded?: (reason: string) => void;
+  /** Our own engine: the live stream to the platform was lost; the swap itself continues. */
+  onRelayLost?: () => void;
 }
 
 // Verified end-to-end against the live service (headless Chrome + fake camera):
@@ -77,10 +79,10 @@ export class ViduSessionError extends Error {
 
 // supabase.functions.invoke() reports any non-2xx as a bare "Edge Function returned a non-2xx
 // status code"; the function's own { code, message } body is on error.context (a Response).
-async function mintViduSession(body: Record<string, unknown>, fallback: string) {
+export async function mintStudioStream(fn: "mint-vidu-rtc-session" | "mint-elite-session", body: Record<string, unknown>, fallback: string) {
   // Pinned to the database's region (Frankfurt): the function makes several database calls, and
   // otherwise it runs wherever the user's request lands (London for Ghana).
-  const { data, error } = await supabase.functions.invoke("mint-vidu-rtc-session", { body, region: FunctionRegion.EuCentral1 });
+  const { data, error } = await supabase.functions.invoke(fn, { body, region: FunctionRegion.EuCentral1 });
   if (error) {
     let parsed: { code?: string; message?: string } | null = null;
     try { parsed = await (error as { context?: Response }).context?.json?.(); } catch { /* not JSON */ }
@@ -89,6 +91,7 @@ async function mintViduSession(body: Record<string, unknown>, fallback: string) 
   if (!data?.ok) throw new ViduSessionError(brandMessage(data?.message, fallback), data?.code || "MINT_FAILED");
   return data;
 }
+const mintViduSession = (body: Record<string, unknown>, fallback: string) => mintStudioStream("mint-vidu-rtc-session", body, fallback);
 
 /**
  * Whether this browser can run the live studio, checked BEFORE a studio session opens (a failed

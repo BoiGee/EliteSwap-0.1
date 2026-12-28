@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import { useDecartRealtime } from "@/hooks/useDecartRealtime";
 import { useViduRealtime, describeViduEnd, ViduSessionError, checkViduBrowserSupport } from "@/hooks/useViduRealtime";
+import { useEliteRealtime } from "@/hooks/useEliteRealtime";
 import { isPhone, inAppBrowser, isIOS } from "@/lib/device";
 import { brandMessage } from "@/lib/brandMessage";
 import { referenceDataUri } from "@/lib/referenceUpload";
@@ -1472,14 +1473,18 @@ export function DeepfakeStudio() {
   // applyStudioRequest is a clear "not supported yet" while connected to Vidu
   // rather than a guessed implementation.
   const viduRealtime = useViduRealtime();
-  const activeProviderRef = useRef<"decart" | "vidu">("decart");
+  const eliteRealtime = useEliteRealtime(); // our own GPUs, same connect flow as Vidu
+  const activeProviderRef = useRef<"decart" | "vidu" | "elite">("decart");
   // Computers: the webcam is cut to the picked orientation before the swap, so portrait comes
   // back from the AI as a real portrait picture (sent whole to OBS and calls) instead of a
   // landscape one the studio crops. Phones keep the camera's own shape (held upright = portrait).
   const { setInputShape } = viduRealtime;
+  const { setInputShape: setEliteInputShape } = eliteRealtime;
   useEffect(() => {
-    if (!onPhone) void setInputShape(orientation);
-  }, [onPhone, orientation, setInputShape]);
+    if (onPhone) return;
+    void setInputShape(orientation);
+    void setEliteInputShape(orientation);
+  }, [onPhone, orientation, setInputShape, setEliteInputShape]);
   // Elite AI background: applies the active background through a second Vidu stream once the
   // character swap is live, switches it in place when another background is picked, and stops
   // it when the background is turned off. A failure isn't retried for the same image in the
@@ -1487,13 +1492,14 @@ export function DeepfakeStudio() {
   const aiBgUrlRef = useRef<string | null>(null);
   const aiBgFailedRef = useRef<string | null>(null);
   useEffect(() => {
-    const viduLive = activeProviderRef.current === "vidu" && viduRealtime.connectionState === "connected";
+    const realtime = activeProviderRef.current === "elite" ? eliteRealtime : viduRealtime;
+    const viduLive = activeProviderRef.current !== "decart" && realtime.connectionState === "connected";
     if (!viduLive) aiBgFailedRef.current = null;
     const want = viduLive && backgroundConfig?.imageUrl ? backgroundConfig.imageUrl : null;
     if (!want) {
       if (aiBgUrlRef.current) {
         aiBgUrlRef.current = null;
-        void viduRealtime.stopBackground();
+        void realtime.stopBackground();
       }
       return;
     }
@@ -1516,7 +1522,7 @@ export function DeepfakeStudio() {
         const dataUri = canvas.toDataURL("image/jpeg", 0.9);
         if (aiBgUrlRef.current !== want) return;
         toast({ title: "Applying Elite AI background…", description: "It appears in about 10 seconds." });
-        const res = await viduRealtime.startBackground(dataUri, () => {
+        const res = await realtime.startBackground(dataUri, () => {
           aiBgUrlRef.current = null;
           aiBgFailedRef.current = want;
           toast({ title: "Elite AI background stopped", description: "Your swap continues without it. Pick the background again to retry.", variant: "destructive" });
@@ -1526,20 +1532,24 @@ export function DeepfakeStudio() {
         fail(e?.message || "Couldn't load the background image");
       }
     })();
-  }, [backgroundConfig?.imageUrl, viduRealtime.connectionState, viduRealtime, toast]);
-  const connectionState = activeProviderRef.current === "vidu" ? viduRealtime.connectionState : decartConnectionState;
-  const error = activeProviderRef.current === "vidu" ? viduRealtime.error : decartError;
+  }, [backgroundConfig?.imageUrl, viduRealtime.connectionState, viduRealtime, eliteRealtime.connectionState, eliteRealtime, toast]);
+  const connectionState = activeProviderRef.current === "elite" ? eliteRealtime.connectionState
+    : activeProviderRef.current === "vidu" ? viduRealtime.connectionState : decartConnectionState;
+  const error = activeProviderRef.current === "elite" ? eliteRealtime.error
+    : activeProviderRef.current === "vidu" ? viduRealtime.error : decartError;
 
   const disconnect = useCallback(async () => {
     if (activeProviderRef.current === "vidu") {
       await viduRealtime.disconnect();
+    } else if (activeProviderRef.current === "elite") {
+      await eliteRealtime.disconnect();
     } else {
       await decartDisconnect();
     }
-  }, [viduRealtime, decartDisconnect]);
+  }, [viduRealtime, eliteRealtime, decartDisconnect]);
 
   const applyStudioRequest = useCallback(async (options: Parameters<typeof decartApplyStudioRequest>[0]) => {
-    if (activeProviderRef.current === "vidu") {
+    if (activeProviderRef.current !== "decart") {
       toast({
         title: "Not available during a live swap",
         description: "Style presets and custom prompts can't be changed mid-session. To swap into someone else, upload a new face photo.",
@@ -1800,14 +1810,14 @@ export function DeepfakeStudio() {
           setIsLaunching(false);
           return;
         }
-        activeProviderRef.current = row.provider === "vidu" ? "vidu" : "decart";
+        activeProviderRef.current = row.provider === "vidu" || row.provider === "elite" ? row.provider : "decart";
         decartKey = String(row.decart_key || "");
         if (activeProviderRef.current === "decart" && !decartKey) {
           toast({ title: "Studio could not open", description: "Could not obtain a studio credential. Please try again.", variant: "destructive" });
           setIsLaunching(false);
           return;
         }
-        if (activeProviderRef.current === "vidu" && !referenceImage) {
+        if (activeProviderRef.current !== "decart" && !referenceImage) {
           // Vidu needs the reference image at session-creation time (unlike
           // Decart, which connects with a generic prompt and applies the
           // image afterward via setImage) -- release the session mint just
@@ -1853,7 +1863,9 @@ export function DeepfakeStudio() {
     // referenceImage is set. This path is intentionally simpler than
     // Decart's below -- no timeout-retry or capacity-string heuristics,
     // since neither has been confirmed against a real Vidu failure yet.
-    if (activeProviderRef.current === "vidu") {
+    if (activeProviderRef.current !== "decart") {
+      // Vidu and our own engine share this flow; only the connection behind it differs.
+      const realtime = activeProviderRef.current === "elite" ? eliteRealtime : viduRealtime;
       // Vidu bakes the reference in at mint; marking it applied keeps the auto-apply effect
       // from firing applyStudioRequest's "not supported on Vidu" toast the moment output arrives.
       appliedReferenceRef.current = referenceImage;
@@ -1864,10 +1876,10 @@ export function DeepfakeStudio() {
         let autoRetried = false;
         // One row per connect attempt; fire-and-forget, so it can never slow or break the session.
         const logConnect = (outcome: { ok: boolean; code?: string }) => {
-          const t = viduRealtime.getConnectTimings();
+          const t = realtime.getConnectTimings();
           const rel = (v?: number) => (v ? Math.round(v - clickAt) : null);
           const metadata = {
-            provider: "vidu", ...outcome, attempt: autoRetried ? 2 : 1,
+            provider: activeProviderRef.current, ...outcome, attempt: autoRetried ? 2 : 1,
             check_ms: rel(supportCheckedAt), session_ms: rel(sessionReadyAt), stream_ms: rel(t?.streamCreated),
             camera_ms: rel(t?.cameraReady), join_ms: rel(t?.joined), first_frame_ms: rel(t?.firstFrame),
             upload_kb: Math.round(referenceImageDataUri.length / 1024),
@@ -1881,10 +1893,10 @@ export function DeepfakeStudio() {
         };
         // Logs once this attempt's first swapped frame arrives; stops quietly if a new attempt replaced it.
         const watchFirstFrame = () => {
-          const mine = viduRealtime.getConnectTimings();
+          const mine = realtime.getConnectTimings();
           const until = Date.now() + 60000;
           const iv = setInterval(() => {
-            const now = viduRealtime.getConnectTimings();
+            const now = realtime.getConnectTimings();
             if (now !== mine || Date.now() > until) { clearInterval(iv); return; }
             if (mine?.firstFrame) { clearInterval(iv); logConnect({ ok: true }); }
           }, 500);
@@ -1898,14 +1910,18 @@ export function DeepfakeStudio() {
           facing: onPhone ? cameraFacing : undefined,
           cameraOnly: onPhone && callMode,
           onRemoteStream: handleRemoteStream,
+          onRelayLost: () => {
+            setViduRelaying(false);
+            toast({ title: "Your live stream stopped", description: "The streaming platform closed the connection. Your swap continues. Check your stream key under Go live, then reconnect to go live again.", variant: "destructive" });
+          },
           onEnded: (reason) => {
-            if (!viduRealtime.getConnectTimings()?.firstFrame) logConnect({ ok: false, code: reason });
+            if (!realtime.getConnectTimings()?.firstFrame) logConnect({ ok: false, code: reason });
             // Vidu occasionally drops a stream before its first frame. Retry once on the same
             // studio session (still open: only the Vidu stream ended) before giving up.
             if ((reason === "start_failed" || reason === "no_output") && !autoRetried && sessionIdRef.current === viduSessionId) {
               autoRetried = true;
               toast({ title: "Restarting the swap", description: "The swap didn't start on the first try. Trying once more…" });
-              viduRealtime.connect(viduParams).then(
+              realtime.connect(viduParams).then(
                 (r) => { if (r?.stream) setLocalStream(r.stream); watchFirstFrame(); },
                 (e) => {
                   logConnect({ ok: false, code: e instanceof ViduSessionError ? e.code : "connect_failed" });
@@ -1923,9 +1939,9 @@ export function DeepfakeStudio() {
             void handleDisconnectRef.current();
           },
         };
-        let viduConnectResult: Awaited<ReturnType<typeof viduRealtime.connect>>;
+        let viduConnectResult: Awaited<ReturnType<typeof realtime.connect>>;
         try {
-          viduConnectResult = await viduRealtime.connect(viduParams);
+          viduConnectResult = await realtime.connect(viduParams);
         } catch (connectErr) {
           logConnect({ ok: false, code: connectErr instanceof ViduSessionError ? connectErr.code : "connect_failed" });
           throw connectErr;
@@ -1943,13 +1959,13 @@ export function DeepfakeStudio() {
         if (viduConnectResult?.stream) setLocalStream(viduConnectResult.stream);
       } catch (e: any) {
         appliedReferenceRef.current = null;
-        console.error("[Studio] Vidu connect failed:", e);
+        console.error("[Studio] connect failed:", e);
         if (heartbeatRef.current) { clearInterval(heartbeatRef.current); heartbeatRef.current = null; }
         try { await supabase.rpc("pause_studio_session", { p_key: trimmedKey, p_session_id: sessionIdRef.current } as any); } catch { /* noop */ }
         setSession(null);
         setTimerAnchor(null);
         const code = e instanceof ViduSessionError ? e.code : "";
-        const title = code === "VIDU_BUSY" || code === "VIDU_CREDIT_INSUFFICIENT"
+        const title = code === "VIDU_BUSY" || code === "ELITE_BUSY" || code === "VIDU_CREDIT_INSUFFICIENT"
           ? "Studio is busy"
           : code.startsWith("RTMP_") ? "Go live couldn't start" : "Studio could not open";
         toast({ title, description: brandMessage(e?.message, "Could not connect to the studio. Please try again."), variant: "destructive" });
@@ -2115,24 +2131,29 @@ export function DeepfakeStudio() {
       }]).then(() => {}, () => {});
     });
     setIsLaunching(false);
-  }, [apiKey, decartConnect, viduRealtime, disconnect, error, toast, liteMode, isLaunching, studioMode, applyStudioRequest, localStream, startPreviewLoop, goLive, videoQuality, inApp, onPhone, cameraFacing, callMode, backgroundConfig?.imageUrl]);
+  }, [apiKey, decartConnect, viduRealtime, eliteRealtime, disconnect, error, toast, liteMode, isLaunching, studioMode, applyStudioRequest, localStream, startPreviewLoop, goLive, videoQuality, inApp, onPhone, cameraFacing, callMode, backgroundConfig?.imageUrl]);
 
   // Phones: flip between front and rear cameras. Before connecting it only picks the camera
   // the next session starts with.
   const handleFlipCamera = useCallback(async () => {
     const next = cameraFacing === "front" ? "rear" : "front";
-    if (!(isConnected && activeProviderRef.current === "vidu")) {
+    if (!(isConnected && activeProviderRef.current !== "decart")) {
       setCameraFacing(next);
       toast({ title: next === "rear" ? "Rear camera selected" : "Front camera selected", description: "It's used when you connect." });
       return;
     }
-    const res = await viduRealtime.flipCamera();
-    if ("message" in res) { toast({ title: "Couldn't switch camera", description: res.message, variant: "destructive" }); return; }
+    const res = await (activeProviderRef.current === "elite" ? eliteRealtime : viduRealtime).flipCamera();
+    if ("message" in res) {
+      const reopened = (res as { stream?: MediaStream }).stream;
+      if (reopened) setLocalStream(reopened); // the first camera was reopened
+      toast({ title: "Couldn't switch camera", description: res.message, variant: "destructive" });
+      return;
+    }
     setLocalStream(res.stream);
     setCameraFacing(next);
   // isConnected is derived further down from connectionState; listing that keeps this current.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cameraFacing, connectionState, viduRealtime, toast]);
+  }, [cameraFacing, connectionState, viduRealtime, eliteRealtime, toast]);
 
   // Full-screen output for phones (screen recording, screen-sharing into a call or a TikTok
   // LIVE). The wrapper goes full screen so the free-trial watermark stays on top; iPhone
@@ -2374,9 +2395,9 @@ export function DeepfakeStudio() {
     // Always clear the input value so the same file can be re-picked after a block.
     input.value = "";
 
-    // Vidu: a live session switches photos over its control channel (switch_prompt). Only the
+    // Vidu and our own engine: a live session switches photos over its own connection. Only the
     // short connecting window can't take a switch yet.
-    const viduLive = activeProviderRef.current === "vidu" && connectionState !== "disconnected";
+    const viduLive = activeProviderRef.current !== "decart" && connectionState !== "disconnected";
     if (viduLive && connectionState !== "connected") {
       toast({ title: "Still connecting", description: "Wait for the swapped video to appear, then pick the new photo." });
       return;
@@ -2419,7 +2440,7 @@ export function DeepfakeStudio() {
           toast({ title: "Couldn't read that photo", variant: "destructive" });
           return;
         }
-        const res = await viduRealtime.switchReference(dataUri);
+        const res = await (activeProviderRef.current === "elite" ? eliteRealtime : viduRealtime).switchReference(dataUri);
         if (!res.ok) {
           toast({ title: "Couldn't switch the photo", description: res.message, variant: "destructive" });
           return;
@@ -2455,11 +2476,11 @@ export function DeepfakeStudio() {
     } finally {
       if (viduLive) setSwitchingPhoto(false);
     }
-  }, [toast, connectionState, setImage, buildPrompt, verifyReferenceApplied, viduRealtime, referencePreview]);
+  }, [toast, connectionState, setImage, buildPrompt, verifyReferenceApplied, viduRealtime, eliteRealtime, referencePreview]);
 
   const handleClearImage = useCallback(async () => {
-    if (activeProviderRef.current === "vidu" && connectionState !== "disconnected") {
-      // A Vidu session always needs a reference; switching is done by picking another photo.
+    if (activeProviderRef.current !== "decart" && connectionState !== "disconnected") {
+      // A live session always needs a reference; switching is done by picking another photo.
       toast({
         title: "Pick a new photo instead",
         description: "This provider needs a reference photo while live. Upload a different photo to switch characters.",
@@ -2865,7 +2886,7 @@ export function DeepfakeStudio() {
               enabled={callMode}
               onChange={pickCallMode}
               ios={isIOS()}
-              connected={isConnected && activeProviderRef.current === "vidu"}
+              connected={isConnected && activeProviderRef.current !== "decart"}
             />
           )}
           {/* Custom Background: Professional/Enterprise only, gated on the
@@ -2873,7 +2894,8 @@ export function DeepfakeStudio() {
           {canUseCustomBackground && (
             <StudioBackgroundPanel
               onActiveChange={setBackgroundConfig}
-              status={!isConnected ? "idle" : activeProviderRef.current !== "vidu" ? "unavailable" : viduRealtime.backgroundState}
+              status={!isConnected ? "idle" : activeProviderRef.current === "decart" ? "unavailable"
+                : activeProviderRef.current === "elite" ? eliteRealtime.backgroundState : viduRealtime.backgroundState}
             />
           )}
           {/* Reference Image */}
@@ -2897,7 +2919,7 @@ export function DeepfakeStudio() {
             {referencePreview ? (() => {
               // A live session always keeps a photo: it can be changed, not removed. The buttons
               // sit under the photo (not on hover) so phones can reach them too.
-              const liveSwap = activeProviderRef.current === "vidu" && connectionState !== "disconnected";
+              const liveSwap = activeProviderRef.current !== "decart" && connectionState !== "disconnected";
               return (
                 <div className="space-y-2">
                   <div className="relative">
@@ -3053,7 +3075,7 @@ export function DeepfakeStudio() {
             <GoLivePanel
               settings={goLive}
               onChange={setGoLive}
-              relaying={isConnected && activeProviderRef.current === "vidu" ? !!viduRelaying : null}
+              relaying={isConnected && activeProviderRef.current !== "decart" ? !!viduRelaying : null}
               backgroundOn={viduRealtime.backgroundState === "on"}
             />
           )}

@@ -44,3 +44,9 @@ verify_jwt = false
 
 [functions.check-vidu-credits]
 verify_jwt = false
+
+[functions.platform-api]
+verify_jwt = false
+
+[functions.scale-elite-workers]
+verify_jwt = false

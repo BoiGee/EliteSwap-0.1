@@ -183,7 +183,7 @@ Deno.serve(async (req) => {
       admin.rpc("has_role", { _user_id: userId, _role: "admin" }),
       admin.from("studio_sessions").select("session_id, ended_at, is_trial")
         .eq("session_id", sessionId).eq("user_id", userId).is("ended_at", null).maybeSingle(),
-      admin.from("studio_pricing_config").select("active_provider").eq("id", true).maybeSingle(),
+      admin.from("studio_pricing_config").select("active_provider, elite_fallback").eq("id", true).maybeSingle(),
       // Queried directly (not via assign_shared_vidu_key()) so the chosen pool row's id can be
       // recorded on the session for auditing.
       admin.from("vidu_shared_pool").select("id, vidu_api_key").eq("is_active", true).limit(50),
@@ -220,7 +220,9 @@ Deno.serve(async (req) => {
       return await fail({ code: "RTMP_NOT_ON_TRIAL", message: "Go live is available on paid plans. Switch it off under Go live to use your free trial." }, 403);
     }
 
-    if ((configRes.data as any)?.active_provider !== "vidu") {
+    // With our own GPUs active, sessions that found none free run here instead.
+    const config = configRes.data as { active_provider?: string; elite_fallback?: boolean } | null;
+    if (config?.active_provider !== "vidu" && !(config?.active_provider === "elite" && config.elite_fallback)) {
       return await fail({ code: "PROVIDER_MISMATCH", message: "The studio was just updated. Reload the page and connect again." }, 409);
     }
 
