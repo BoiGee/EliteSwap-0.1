@@ -78,6 +78,9 @@ export function DeepfakeStudio() {
   // Go live: Vidu relays the swap to the user's RTMP destination (set before Connect).
   // Admin-only until a relay to a real platform is confirmed (the server enforces this too).
   const { isAdmin: canGoLive } = useAdmin();
+  // Admins may use the background on any key, as the server allows.
+  const showBackgroundPanel = canUseCustomBackground || canGoLive;
+  const backgroundPanelRef = useRef<HTMLDivElement>(null);
   const [goLiveSaved, setGoLive] = useState<GoLiveSettings>(loadGoLiveSettings);
   const goLive = useMemo(() => (canGoLive ? goLiveSaved : { ...goLiveSaved, enabled: false }), [canGoLive, goLiveSaved]);
   const [viduRelaying, setViduRelaying] = useState<boolean | null>(null);
@@ -2860,6 +2863,21 @@ export function DeepfakeStudio() {
                 )}
               </div>
             )}
+            {/* The same controls as in the sidebar, where people look while they are live. */}
+            {remoteStream && isConnected && activeProviderRef.current !== "decart" && !outputFullscreen && !(onPhone && callMode) && (
+              <div className="absolute bottom-3 left-3 z-10 flex gap-2">
+                <Button size="sm" variant="secondary" disabled={switchingPhoto} onClick={() => fileInputRef.current?.click()}>
+                  {switchingPhoto ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5 mr-1.5" />}
+                  Change photo
+                </Button>
+                {showBackgroundPanel && (
+                  <Button size="sm" variant="secondary" onClick={() => backgroundPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "center" })}>
+                    <ImagePlus className="w-3.5 h-3.5 mr-1.5" />
+                    Background
+                  </Button>
+                )}
+              </div>
+            )}
             {/* Call mode: the swap is about to be screen-shared, so offer full screen up front. */}
             {onPhone && callMode && remoteStream && !outputFullscreen && (
               <button
@@ -2891,12 +2909,14 @@ export function DeepfakeStudio() {
           )}
           {/* Custom Background: Professional/Enterprise only, gated on the
               key actually in use, not just the account. */}
-          {canUseCustomBackground && (
-            <StudioBackgroundPanel
-              onActiveChange={setBackgroundConfig}
-              status={!isConnected ? "idle" : activeProviderRef.current === "decart" ? "unavailable"
-                : activeProviderRef.current === "elite" ? eliteRealtime.backgroundState : viduRealtime.backgroundState}
-            />
+          {showBackgroundPanel && (
+            <div ref={backgroundPanelRef}>
+              <StudioBackgroundPanel
+                onActiveChange={setBackgroundConfig}
+                status={!isConnected ? "idle" : activeProviderRef.current === "decart" ? "unavailable"
+                  : activeProviderRef.current === "elite" ? eliteRealtime.backgroundState : viduRealtime.backgroundState}
+              />
+            </div>
           )}
           {/* Reference Image */}
           <div className="glass border border-border rounded-xl p-4 space-y-3">
