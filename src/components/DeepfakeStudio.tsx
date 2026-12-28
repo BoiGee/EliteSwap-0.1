@@ -33,6 +33,7 @@ import { ReferenceBlockedDialog } from "./studio/ReferenceBlockedDialog";
 import { PhotoTipsPopover } from "./studio/PhotoTipsPopover";
 import { StudioBackgroundPanel, type StudioBackground } from "./studio/StudioBackgroundPanel";
 import { CallModePanel } from "./studio/CallModePanel";
+import { VoiceSyncPanel } from "./studio/VoiceSyncPanel";
 import { useMyReseller } from "@/hooks/useReseller";
 
 // Feature flag; flip to false if thresholds prove too strict in production.
@@ -2918,6 +2919,8 @@ export function DeepfakeStudio() {
               />
             </div>
           )}
+          {/* Admins only until it has been tried in real calls. */}
+          {canGoLive && !onPhone && <VoiceSyncPanel />}
           {/* Reference Image */}
           <div className="glass border border-border rounded-xl p-4 space-y-3">
             <h2 className="font-heading font-semibold text-sm text-foreground/80 uppercase tracking-wider">
