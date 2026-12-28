@@ -71,6 +71,7 @@ export function StudioBackgroundPanel({ onActiveChange, status }: Props) {
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = ""; // so the same file can be picked again after a failure
     if (!file || !user) return;
     if (file.size > MAX_FILE_SIZE) {
       toast({ title: "Image too large", description: "Max 8MB.", variant: "destructive" });
@@ -102,7 +103,6 @@ export function StudioBackgroundPanel({ onActiveChange, status }: Props) {
       return;
     }
     toast({ title: "Background uploaded" });
-    if (fileRef.current) fileRef.current.value = "";
     await load();
   };
 
