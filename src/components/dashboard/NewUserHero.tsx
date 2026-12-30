@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Check, Volume2, VolumeX } from "lucide-react";
 import { openTrialCheckout } from "@/lib/support";
+import { useTrialMinutes } from "@/hooks/useTrialMinutes";
 import SupportChatButtons from "./SupportChatButtons";
 
 interface Props {
@@ -16,6 +17,7 @@ interface Props {
  */
 export default function NewUserHero({ trialPrice, onSeePlans }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const trialMinutes = useTrialMinutes();
   const [muted, setMuted] = useState(true);
 
   useEffect(() => {
@@ -56,7 +58,7 @@ export default function NewUserHero({ trialPrice, onSeePlans }: Props) {
           </ul>
           <div className="space-y-2">
             <Button onClick={openTrialCheckout} className="w-full sm:w-auto bg-primary text-primary-foreground hover:bg-primary/90 font-heading font-semibold text-base py-6 px-8">
-              Try it live: 4 minutes for {trialPrice}
+              Try it live: {trialMinutes} minutes for {trialPrice}
             </Button>
             <p className="text-xs text-muted-foreground">Pay by Mobile Money or USDT · no subscription · minutes start only when you connect</p>
           </div>

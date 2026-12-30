@@ -15,6 +15,8 @@ const json = (b: unknown, s = 200) =>
 const PRO_TIERS = new Set(["Professional", "Enterprise"]);
 // Go live follows the same switch as the other provider: admins only until it is set to "all".
 const GO_LIVE_FOR_ALL = (Deno.env.get("VIDU_GO_LIVE") || "").trim().toLowerCase() === "all";
+// Drawn into the video by the GPU, so it is in every output. Same text as src/lib/trialMark.ts.
+const TRIAL_MARK = "AI Generated video by Elite Toolz";
 const BUSY = "The studio is busy right now. Please try again in a minute.";
 
 Deno.serve(async (req) => {
@@ -63,7 +65,7 @@ Deno.serve(async (req) => {
     if (live && !isAdmin && !GO_LIVE_FOR_ALL) {
       return await fail("RTMP_NOT_AVAILABLE", "Go live isn't available on your account yet. Switch it off under Go live to connect.", 403);
     }
-    // The free-trial watermark is drawn by the studio page, so a direct stream would go out without it.
+    // Direct streaming is a paid feature (and the other providers' direct streams carry no watermark).
     if (live && sessionRes.data.is_trial && !isAdmin) {
       return await fail("RTMP_NOT_ON_TRIAL", "Go live is available on paid plans. Switch it off under Go live to use your free trial.", 403);
     }
@@ -95,7 +97,9 @@ Deno.serve(async (req) => {
         console.error("[mint-elite-session] refused:", result.error);
         return await fail("ELITE_ERROR", "The studio couldn't start your session. Please try again.", 502);
     }
-    return json({ ok: true, ...(await issueSession(result, req.headers.get("Origin")!, { turnUrls: [], turnSecret: "" }, { bg, live })) });
+    return json({ ok: true, ...(await issueSession(result, req.headers.get("Origin")!, { turnUrls: [], turnSecret: "" }, {
+      bg, live, label: sessionRes.data.is_trial ? TRIAL_MARK : false,
+    })) });
   } catch (e) {
     console.error("[mint-elite-session]", e instanceof Error ? e.message : "unknown error");
     return json({ code: "ERROR", message: "Unexpected error" }, 500);

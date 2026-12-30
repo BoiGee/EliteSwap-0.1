@@ -18,7 +18,7 @@ const TrialActivatedEmail = ({
 }: Props) => {
   const greet = displayName ? `Hi ${displayName},` : 'Hi there,'
   return (
-    <BrandFrame preview="Your 4-minute EliteSwap trial is ready">
+    <BrandFrame preview={`Your ${durationMinutes}-minute EliteSwap trial is ready`}>
       <Heading style={h1}>Your trial is ready 🎁</Heading>
       <Text style={text}>{greet}</Text>
       <Text style={text}>
@@ -52,7 +52,7 @@ const TrialActivatedEmail = ({
 
 export const template = {
   component: TrialActivatedEmail,
-  subject: 'Your 4-minute EliteSwap trial is ready 🎁',
+  subject: (data) => `Your ${data.durationMinutes ?? 4}-minute EliteSwap trial is ready 🎁`,
   displayName: 'Trial activated',
   previewData: {
     displayName: 'Alex',

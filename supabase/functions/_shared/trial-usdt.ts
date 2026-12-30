@@ -99,6 +99,12 @@ function methodLabel(purchase: any): string {
     : purchase.usdt_network === "USDT-TRC20" ? "USDT (TRC-20)" : "USDT (BEP-20)";
 }
 
+/** Minutes a trial gets now; the key was issued moments ago by the same database function. */
+async function trialMinutes(admin: any): Promise<number> {
+  const { data } = await admin.rpc("trial_minutes");
+  return Number(data) || 4;
+}
+
 // The idempotency key is what stops a customer getting this twice when both the checkout
 // verifier and the cron send it for the same purchase.
 export async function sendTrialActivatedEmail(admin: any, purchase: any, userEmail: string | null | undefined, displayName: string | null | undefined): Promise<boolean> {
@@ -113,7 +119,7 @@ export async function sendTrialActivatedEmail(admin: any, purchase: any, userEma
           displayName: displayName ?? undefined,
           method: methodLabel(purchase),
           amountUsd: Number(purchase.amount_usd) || 10,
-          durationMinutes: 4,
+          durationMinutes: await trialMinutes(admin),
           reference: purchase.provider_reference || purchase.id,
           studioUrl: "https://eliteswap.online/studio",
         },
@@ -133,7 +139,7 @@ export async function notifyAdminTrialConfirmed(admin: any, purchase: any, who: 
       body: {
         event: "auto_confirmed",
         title: "Trial payment confirmed",
-        body: `$${Number(purchase.amount_usd) || 10} • ${who} • $10 Trial (4 min)`.trim(),
+        body: `$${Number(purchase.amount_usd) || 10} • ${who} • $10 Trial (${await trialMinutes(admin)} min)`.trim(),
         url: "/admin",
         tag: `trial-${purchase.id}`,
       },

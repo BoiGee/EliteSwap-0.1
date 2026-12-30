@@ -1,5 +1,6 @@
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useTrialMinutes } from "@/hooks/useTrialMinutes";
 
 interface TutorialSectionProps {
   isFirstTimer: boolean;
@@ -7,6 +8,7 @@ interface TutorialSectionProps {
 }
 
 export default function TutorialSection({ isFirstTimer, trialExhaustedNoPayment }: TutorialSectionProps) {
+  const trialMinutes = useTrialMinutes();
   return (
     <div className="glass border border-border rounded-2xl p-2">
       <Accordion type="single" collapsible defaultValue={isFirstTimer || trialExhaustedNoPayment ? "tutorial" : undefined}>
@@ -48,7 +50,7 @@ export default function TutorialSection({ isFirstTimer, trialExhaustedNoPayment 
                     <li className="flex gap-3">
                       <span className="shrink-0 w-6 h-6 rounded-full bg-primary/20 text-primary flex items-center justify-center font-heading font-bold text-xs">3</span>
                       <div>
-                        <span className="font-semibold text-foreground">Step 2 unlocks</span> with a fresh trial unique key: 4 minutes of studio time.
+                        <span className="font-semibold text-foreground">Step 2 unlocks</span> with a fresh trial unique key: {trialMinutes} minutes of studio time.
                       </div>
                     </li>
                     <li className="flex gap-3">
@@ -69,14 +71,14 @@ export default function TutorialSection({ isFirstTimer, trialExhaustedNoPayment 
                 <div className="border-t border-border pt-4 space-y-2">
                   <h4 className="text-sm font-heading font-semibold text-primary">⏸ Your timer pauses on disconnect</h4>
                   <p className="text-sm text-foreground/80">
-                    The 4-minute timer only counts down while you're connected. Disconnect, come back later, and the remaining seconds are still yours, until the key is exhausted.
+                    The {trialMinutes}-minute timer only counts down while you're connected. Disconnect, come back later, and the remaining seconds are still yours, until the key is exhausted.
                   </p>
                 </div>
 
                 <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3 space-y-1">
                   <p className="text-sm font-heading font-semibold text-amber-300">📌 Trial limits</p>
                   <ul className="text-xs text-foreground/80 space-y-1 list-disc pl-5">
-                    <li>$10 per trial key: 4 minutes of studio time.</li>
+                    <li>$10 per trial key: {trialMinutes} minutes of studio time.</li>
                     <li>Maximum of 2 trial purchases per account, total.</li>
                     <li>When the timer hits 0, the studio stops automatically.</li>
                     <li>Pick a full paid plan to unlock longer sessions.</li>

@@ -4,6 +4,7 @@ import { Helmet } from "react-helmet-async";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
+import { useTrialMinutes } from "@/hooks/useTrialMinutes";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -14,6 +15,7 @@ import { attachPendingPartnerCode, getPendingPartnerCode } from "@/lib/partnerCo
 import { TermsContent, TERMS_VERSION } from "@/lib/termsContent";
 
 export default function Auth() {
+  const trialMinutes = useTrialMinutes();
   const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -219,7 +221,7 @@ export default function Auth() {
 
           <p className="text-muted-foreground font-body">
             {isTrialFlow
-              ? "Sign up or log in to purchase your $10 / 4-minute trial"
+              ? `Sign up or log in to purchase your $10 / ${trialMinutes}-minute trial`
               : isSignUp ? "Create your account" : "Sign in to your account"}
           </p>
         </div>

@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Loader2, Copy, CheckCircle2, Clock } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { useTrialMinutes } from "@/hooks/useTrialMinutes";
 import { useFiatRates } from "@/hooks/useFiatRates";
 import { formatFiat } from "@/components/CurrencySelector";
 import { useDisplayLocale } from "@/i18n/useDisplayLocale";
@@ -55,6 +56,7 @@ const USDT_LABELS: Record<UsdtNetwork, string> = {
 };
 
 export default function TrialPurchaseCard({ onTrialActivated, remaining, compact = false }: Props) {
+  const trialMinutes = useTrialMinutes();
   const { toast } = useToast();
   const [open, setOpen] = useState<null | "choose" | "manual" | "add_id">(null);
   const [busy, setBusy] = useState(false);
@@ -105,7 +107,7 @@ export default function TrialPurchaseCard({ onTrialActivated, remaining, compact
       const { data } = await fromTable("trial_purchases").select("status").eq("id", confirming.id).maybeSingle();
       if ((data as { status?: string } | null)?.status === "confirmed" && !activatedRef.current) {
         activatedRef.current = true;
-        toast({ title: "Trial activated 🎁", description: "Your 4 minutes of studio time are ready." });
+        toast({ title: "Trial activated 🎁", description: `Your ${trialMinutes} minutes of studio time are ready.` });
         setConfirming(null);
         onTrialActivated();
       }
@@ -225,7 +227,7 @@ export default function TrialPurchaseCard({ onTrialActivated, remaining, compact
       });
       if (error) { setVerifyMsg(error.message || "Couldn't check that. Try again."); return; }
       if (data?.status === "confirmed") {
-        toast({ title: "Trial activated 🎁", description: "Your 4 minutes of studio time are ready." });
+        toast({ title: "Trial activated 🎁", description: `Your ${trialMinutes} minutes of studio time are ready.` });
         setOpen(null); setManual(null); setTxHash("");
         refreshState();
         onTrialActivated();
@@ -236,7 +238,7 @@ export default function TrialPurchaseCard({ onTrialActivated, remaining, compact
         return;
       }
       if (kind === "momo") {
-        finishSubmitted("Thanks, we've got it. We're confirming your payment now, usually within the hour, and your 4 minutes will appear on your dashboard.");
+        finishSubmitted(`Thanks, we've got it. We're confirming your payment now, usually within the hour, and your ${trialMinutes} minutes will appear on your dashboard.`);
         return;
       }
       if (data?.hash_saved) finishSubmitted("Hash saved. We confirm USDT automatically within a few minutes once the network shows it.");
@@ -253,7 +255,7 @@ export default function TrialPurchaseCard({ onTrialActivated, remaining, compact
     const { error } = await rpc("trial_momo_mark_sent", { p_purchase_id: purchaseId, p_sender_phone: senderPhone, p_sender_name: senderName || null });
     setVerifying(false);
     if (error) { setVerifyMsg(rpcErrorMessage(error, "Couldn't save that. Try again.")); return; }
-    finishSubmitted("Thanks! We're matching your payment now, usually within the hour. Your 4 minutes will appear on your dashboard; you can close this window.");
+    finishSubmitted(`Thanks! We're matching your payment now, usually within the hour. Your ${trialMinutes} minutes will appear on your dashboard; you can close this window.`);
   };
 
   const cancelPurchase = async () => {
@@ -281,7 +283,7 @@ export default function TrialPurchaseCard({ onTrialActivated, remaining, compact
 
   if (remaining !== null && remaining <= 0 && !confirming) return null;
 
-  const chatMessage = `Hi Elite Swap, I've paid for the 4-minute trial${senderPhone ? ` from ${senderPhone}` : ""}. Reference: ${(manual?.purchase_id ?? confirming?.id ?? "").slice(0, 8)}`;
+  const chatMessage = `Hi Elite Swap, I've paid for the ${trialMinutes}-minute trial${senderPhone ? ` from ${senderPhone}` : ""}. Reference: ${(manual?.purchase_id ?? confirming?.id ?? "").slice(0, 8)}`;
 
   const card = (() => {
     if (confirming) {
@@ -311,14 +313,14 @@ export default function TrialPurchaseCard({ onTrialActivated, remaining, compact
       <div className="rounded-xl p-4 border border-primary/40 bg-gradient-to-br from-primary/10 to-primary/5 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         <div className="flex-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-base font-heading font-bold text-foreground">4-Minute Trial</h3>
+            <h3 className="text-base font-heading font-bold text-foreground">{trialMinutes}-Minute Trial</h3>
             <span className="text-xs bg-primary/20 text-primary px-2 py-0.5 rounded-full font-heading font-semibold">{trialDisplay}</span>
             {remaining !== null && <span className="text-[10px] text-muted-foreground">{remaining} of 2 left</span>}
           </div>
           <p className="text-xs text-muted-foreground mt-1">
             {unfinished
               ? "You started a trial but we haven't received your payment yet. Finish it in a minute."
-              : `Try the real thing for ${trialDisplay}${trialUsdSubtext}: one 4-minute live session. Pay by Mobile Money or USDT.`}
+              : `Try the real thing for ${trialDisplay}${trialUsdSubtext}: one ${trialMinutes}-minute live session. Pay by Mobile Money or USDT.`}
           </p>
         </div>
         <div className="flex gap-2 shrink-0">
@@ -337,8 +339,8 @@ export default function TrialPurchaseCard({ onTrialActivated, remaining, compact
       <Dialog open={open === "choose"} onOpenChange={(v) => !v && setOpen(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Start your 4-minute trial</DialogTitle>
-            <DialogDescription>{trialDisplay}{trialUsdSubtext} for one live 4-minute session. Choose how to pay.</DialogDescription>
+            <DialogTitle>Start your {trialMinutes}-minute trial</DialogTitle>
+            <DialogDescription>{trialDisplay}{trialUsdSubtext} for one live {trialMinutes}-minute session. Choose how to pay.</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <div className="rounded-lg border border-primary/40 p-3 space-y-2">
@@ -366,7 +368,7 @@ export default function TrialPurchaseCard({ onTrialActivated, remaining, compact
             </div>
             <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
               <span className="text-[11px] text-muted-foreground">Questions before you pay?</span>
-              <SupportChatButtons message="Hi Elite Swap, I have a question about the 4-minute trial." />
+              <SupportChatButtons message={`Hi Elite Swap, I have a question about the ${trialMinutes}-minute trial.`} />
             </div>
           </div>
         </DialogContent>

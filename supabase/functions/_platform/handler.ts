@@ -41,8 +41,10 @@ async function iceServers(config: Config, sessionId: string, lifetime: number) {
 
 // Turns a reserved session into what the browser needs: a signed one-time token,
 // the worker's address and a short-lived relay login.
-// `bg` allows background replacement, `live` direct streaming to an RTMP address.
-export async function issueSession(result: any, origin: string, config: Config, features = { bg: true, live: true }) {
+// `bg` allows background replacement, `live` direct streaming to an RTMP address. `label` replaces
+// the company's own setting: true for the standard label, or the text to draw into the video.
+export async function issueSession(result: any, origin: string, config: Config,
+  features: { bg: boolean; live: boolean; label?: boolean | string } = { bg: true, live: true }) {
   // A relay beside the worker has its own secret; the worker needs no relay then.
   const relay = result.turn_url
     ? { turnUrls: [result.turn_url], turnSecret: await relaySecret(result.signing_key) } : config;

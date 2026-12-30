@@ -11,6 +11,7 @@ import { ObsOrientationPanel, useObsOrientationSync } from "./studio/ObsOrientat
 import { loadGoLiveSettings, goLiveProblem, goLiveRtmpUrl, goLivePlatformLabel, type GoLiveSettings } from "@/lib/goLive";
 import { VideoDisplay, type Orientation } from "./VideoDisplay";
 import { obsEncodePlan, OBS_FPS, OBS_LONG_SIDE_COMPAT, OBS_LONG_SIDE_HD, type ObsEncodePlan } from "@/lib/obsFrame";
+import { TRIAL_MARK, drawTrialMark } from "@/lib/trialMark";
 import { CharacterPresets } from "./CharacterPresets";
 import { CryptoPayment } from "./CryptoPayment";
 import { Button } from "./ui/button";
@@ -141,6 +142,12 @@ export function DeepfakeStudio() {
 
   const [timerAnchor, setTimerAnchor] = useState<{ remainingMs: number; perf: number } | null>(null);
   const [isFreeTrial, setIsFreeTrial] = useState(false);
+  const isFreeTrialRef = useRef(false);
+  isFreeTrialRef.current = isFreeTrial;
+  // Whether a frame going to OBS still needs the trial watermark. Our own engine draws it into
+  // the video itself, so there only a cropped frame (which may have lost it) gets one here.
+  const needsTrialMark = (cropped: boolean) =>
+    isFreeTrialRef.current && (cropped || activeProviderRef.current !== "elite");
   const [showTrialEnded, setShowTrialEnded] = useState(false);
   const [studioLockedNotice, setStudioLockedNotice] = useState<string | null>(null);
   const [autoStartPending, setAutoStartPending] = useState(false);
@@ -504,6 +511,7 @@ export function DeepfakeStudio() {
       }
       try {
         ctx.drawImage(frame as unknown as CanvasImageSource, sx, sy, scw, sch, 0, 0, tw, th);
+        if (needsTrialMark(scw !== sw || sch !== sh)) drawTrialMark(ctx, tw, th);
       } catch {
         try { frame.close(); } catch {}
         return null;
@@ -644,9 +652,9 @@ export function DeepfakeStudio() {
           if (wantKey) lastKeyframeAt = now;
 
           // Portrait mode crops the landscape source to 9:16 before encoding.
-          // Landscape stays on the zero-copy fast path.
+          // Landscape stays on the zero-copy fast path, except on trials (watermark).
           let outFrame: VideoFrame | null = frame;
-          if (orientationRef.current === "portrait") {
+          if (orientationRef.current === "portrait" || needsTrialMark(false)) {
             outFrame = cropFrameToTarget(frame); // closes original
             if (!outFrame) continue;
           }
@@ -723,7 +731,7 @@ export function DeepfakeStudio() {
             }
 
             if (canUseWorker && worker) {
-              const bitmap =
+              let bitmap =
                 orientationRef.current === "portrait"
                   ? await createImageBitmap(vid, sx, sy, scw, sch, {
                       resizeWidth: tw,
@@ -731,6 +739,14 @@ export function DeepfakeStudio() {
                       resizeQuality: "medium",
                     })
                   : await createImageBitmap(vid);
+              if (needsTrialMark(scw !== vw || sch !== vh)) {
+                const marked = new OffscreenCanvas(bitmap.width, bitmap.height);
+                const markCtx = marked.getContext("2d", { alpha: false })!;
+                markCtx.drawImage(bitmap, 0, 0);
+                drawTrialMark(markCtx, marked.width, marked.height);
+                bitmap.close();
+                bitmap = marked.transferToImageBitmap();
+              }
               worker.postMessage(
                 {
                   kind: "encode",
@@ -760,6 +776,7 @@ export function DeepfakeStudio() {
               } else {
                 fallbackCtx.drawImage(vid, 0, 0, w, h);
               }
+              if (needsTrialMark(scw !== vw || sch !== vh)) drawTrialMark(fallbackCtx, w, h);
               const blob = await new Promise<Blob | null>((res) =>
                 fallbackCanvas!.toBlob(res, "image/jpeg", 0.5),
               );
@@ -976,6 +993,7 @@ export function DeepfakeStudio() {
         if (!ctx || !p2pCropCanvas) { try { frame.close(); } catch {} return null; }
         try {
           ctx.drawImage(frame as unknown as CanvasImageSource, p.sx, p.sy, p.sw, p.sh, 0, 0, encW, encH);
+          if (needsTrialMark(!p.fullFrame)) drawTrialMark(ctx, encW, encH);
         } catch {
           try { frame.close(); } catch {}
           return null;
@@ -1186,9 +1204,9 @@ export function DeepfakeStudio() {
               continue;
             }
             // A crop (portrait from a landscape swap) goes through the canvas; a whole frame
-            // goes straight to the encoder, which scales it if needed.
+            // goes straight to the encoder, which scales it if needed (trials: watermark first).
             let encFrame: VideoFrame | null = frame;
-            if (!plan.fullFrame) {
+            if (!plan.fullFrame || needsTrialMark(false)) {
               encFrame = cropP2PFrame(frame, plan);
               if (!encFrame) continue;
             }
@@ -2892,10 +2910,10 @@ export function DeepfakeStudio() {
                 <Fullscreen className="w-3.5 h-3.5" /> Full screen for your call
               </button>
             )}
-            {isFreeTrial && (
-              <div className="pointer-events-none absolute bottom-3 right-3 px-3 py-1.5 rounded-md bg-background/70 backdrop-blur-sm border border-primary/40 z-10">
-                <div className="text-[10px] font-heading font-bold text-primary leading-tight">ELITE SWAP</div>
-                <div className="text-[9px] text-muted-foreground leading-tight">eliteswap.online · Free Trial</div>
+            {/* Centred so it stays on the picture in portrait too; our own engine draws its own. */}
+            {isFreeTrial && activeProviderRef.current !== "elite" && (
+              <div className="pointer-events-none absolute bottom-20 left-1/2 -translate-x-1/2 whitespace-nowrap px-3 py-1.5 rounded-md bg-black/55 text-white text-xs font-semibold z-10">
+                {TRIAL_MARK}
               </div>
             )}
           </div>

@@ -4,11 +4,13 @@ import { Button } from "@/components/ui/button";
 import { TopReviews } from "@/components/TopReviews";
 import PromoBanner from "@/components/PromoBanner";
 import LanguageSwitcher from "@/components/LanguageSwitcher";
+import { useTrialMinutes } from "@/hooks/useTrialMinutes";
 import logo from "@/assets/logo.jpg";
 import { Wand2, Zap, Video } from "lucide-react";
 
 
 export default function Landing() {
+  const trialMinutes = useTrialMinutes();
   const navigate = useNavigate();
 
   return (
@@ -70,7 +72,7 @@ export default function Landing() {
                 onClick={() => navigate("/auth?redirect=trial")}
                 className="w-full font-heading font-semibold text-base py-6"
               >
-                Start $10 Trial (4 min)
+                Start $10 Trial ({trialMinutes} min)
               </Button>
               <Button
                 onClick={() => navigate("/auth")}
