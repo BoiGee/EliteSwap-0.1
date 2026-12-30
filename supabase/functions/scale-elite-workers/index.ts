@@ -79,23 +79,26 @@ Deno.serve(async (req) => {
     } catch { problems.push("Stopping a GPU failed; trying again in a minute"); }
   });
   const c = plan.config;
+  const rent = (id: string, gpu: string) => call("", {
+    method: "POST", headers: { "Idempotency-Key": `${id}-${gpu.replace(/\W+/g, "-")}` },
+    body: JSON.stringify({
+      name: id, cloud: "SECURE", dataCenterIds: [c.data_center], image: c.image, disk: 50,
+      gpu: { id: gpu, count: 1, minCudaVersion: "12.8" },
+      ports: ["3478/tcp", "8000/http"],
+      mounts: { network: [{ volumeId: c.volume_id, path: "/workspace" }] },
+      cmd: ["sh", "-c", `exec sh ${c.app_dir}/live_character/start_public_worker.sh`],
+      env: {
+        PLATFORM_API_URL: `${url}/functions/v1/platform-api`, PLATFORM_WORKER_ID: id,
+        PLATFORM_WORKER_SECRET: secrets.get(id)!, LOXI_LOCAL_CACHE: "1",
+      },
+      stopAt: new Date(Date.now() + LIFETIME_MS).toISOString(),
+    }),
+  });
   const starts = (plan.create as string[]).map(async (id) => {
     try {
-      const r = await call("", {
-        method: "POST", headers: { "Idempotency-Key": id },
-        body: JSON.stringify({
-          name: id, cloud: "SECURE", dataCenterIds: [c.data_center], image: c.image, disk: 50,
-          gpu: { id: c.gpu_id, count: 1, minCudaVersion: "12.8" },
-          ports: ["3478/tcp", "8000/http"],
-          mounts: { network: [{ volumeId: c.volume_id, path: "/workspace" }] },
-          cmd: ["sh", "-c", `exec sh ${c.app_dir}/live_character/start_public_worker.sh`],
-          env: {
-            PLATFORM_API_URL: `${url}/functions/v1/platform-api`, PLATFORM_WORKER_ID: id,
-            PLATFORM_WORKER_SECRET: secrets.get(id)!, LOXI_LOCAL_CACHE: "1",
-          },
-          stopAt: new Date(Date.now() + LIFETIME_MS).toISOString(),
-        }),
-      });
+      let r = await rent(id, c.gpu_id);
+      // 400 is a definite refusal (none free), so nothing was created and the backup type is safe to try.
+      if (r.status === 400 && c.backup_gpu_id && c.backup_gpu_id !== c.gpu_id) r = await rent(id, c.backup_gpu_id);
       if (!r.ok) {
         failed.push(id);
         problems.push(r.status === 401 || r.status === 403 ? "The GPU provider refused the API key" : `No GPU could be started (HTTP ${r.status})`);
