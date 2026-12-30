@@ -3,6 +3,8 @@ import { Link, useLocation } from "react-router-dom";
 import { Loader2, X, Zap } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
+import { useToast } from "@/hooks/use-toast";
+import { ENGINE_NEEDED } from "@/lib/eliteEngine";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
@@ -22,6 +24,7 @@ const POLL_MS = 15000;
  */
 export default function GoingLiveSoon() {
   const { user } = useAuth();
+  const { toast } = useToast();
   const { pathname } = useLocation();
   const [engine, setEngine] = useState<EngineState | null>(null);
   const [ask, setAsk] = useState(false);
@@ -46,6 +49,20 @@ export default function GoingLiveSoon() {
     });
     return () => { cancelled = true; };
   }, [askedKey, call]);
+
+  // Connect was pressed with no GPU free: start one instead of only turning the user away.
+  useEffect(() => {
+    if (!askedKey) return;
+    const onNeeded = async () => {
+      sessionStorage.setItem(askedKey, "1");
+      setAsk(false);
+      const s = await call("elite_engine_request");
+      if (s && s.state !== "off") setWaiting(true);
+      else toast({ title: "No live engine is free right now", description: "Please try again in about 5 minutes. No studio time was used.", variant: "destructive" });
+    };
+    window.addEventListener(ENGINE_NEEDED, onNeeded);
+    return () => window.removeEventListener(ENGINE_NEEDED, onNeeded);
+  }, [askedKey, call, toast]);
 
   const preparing = waiting && engine?.state !== "ready";
   useEffect(() => {

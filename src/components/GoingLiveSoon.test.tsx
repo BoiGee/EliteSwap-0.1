@@ -4,8 +4,12 @@ import { MemoryRouter } from "react-router-dom";
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { rpc } }));
-vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: { id: "u1" } }) }));
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
+const user = vi.hoisted(() => ({ id: "u1" }));
+vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user }) }));
 
+import { ENGINE_NEEDED } from "@/lib/eliteEngine";
 import GoingLiveSoon from "./GoingLiveSoon";
 
 let state: any;
@@ -50,4 +54,21 @@ it("stays silent when not offered or when the check fails", async () => {
   show();
   await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
   expect(screen.queryByText("Going live soon?")).toBeNull();
+});
+
+it("starts an engine when Connect finds none ready", async () => {
+  sessionStorage.setItem("going-live-asked-u1", "1");
+  show();
+  await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
+  await act(async () => { window.dispatchEvent(new Event(ENGINE_NEEDED)); });
+  expect(rpc).toHaveBeenCalledWith("elite_engine_request");
+  expect(await screen.findByText(/about 7 min left/)).toBeInTheDocument();
+});
+
+it("says so when no engine can be started", async () => {
+  show();
+  await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
+  rpc.mockResolvedValue({ data: { offered: false, state: "off", minutes: 7 }, error: null });
+  await act(async () => { window.dispatchEvent(new Event(ENGINE_NEEDED)); });
+  expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "No live engine is free right now" }));
 });

@@ -5,6 +5,7 @@ import { useEliteRealtime } from "@/hooks/useEliteRealtime";
 import { isPhone, inAppBrowser, isIOS } from "@/lib/device";
 import { brandMessage } from "@/lib/brandMessage";
 import { referenceDataUri } from "@/lib/referenceUpload";
+import { ENGINE_NEEDED } from "@/lib/eliteEngine";
 import { GoLivePanel } from "./studio/GoLivePanel";
 import { ObsOrientationPanel, useObsOrientationSync } from "./studio/ObsOrientationSync";
 import { loadGoLiveSettings, goLiveProblem, goLiveRtmpUrl, goLivePlatformLabel, type GoLiveSettings } from "@/lib/goLive";
@@ -1800,6 +1801,8 @@ export function DeepfakeStudio() {
             toast({ title: "Sign in required", description: "Please sign in before opening the studio.", variant: "destructive" });
           } else if (row?.reason === "studio_locked") {
             setStudioLockedNotice(row?.message || "The studio is temporarily unavailable. Please check back soon.");
+          } else if (row?.reason === "no_shared_key_available" && row?.provider === "elite") {
+            window.dispatchEvent(new Event(ENGINE_NEEDED)); // GoingLiveSoon starts a GPU and shows the wait
           } else if (row?.reason === "no_shared_key_available") {
             toast({ title: "Studio briefly unavailable", description: "No active processing key is available right now. Please try again shortly, or contact support if it keeps happening.", variant: "destructive" });
           } else if (row?.reason === "too_many_attempts") {
