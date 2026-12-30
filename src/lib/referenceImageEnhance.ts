@@ -18,6 +18,11 @@ const TARGET_LONG_EDGE = 1024;
 export const MAX_LONG_EDGE = 1280;
 export const JPEG_QUALITY = 0.92;
 
+// Our own engine copies the photo's colours into the face, so the contrast stretch and sharpening
+// below would change the person's skin tone. It gets the same crop without them.
+const naturalCopies = new WeakMap<File, File>();
+export const naturalPhoto = (file: File): File => naturalCopies.get(file) ?? file;
+
 export async function enhanceImage(file: File, score: ImageScore): Promise<File> {
   const bitmap = await createImageBitmap(file);
 
@@ -62,6 +67,9 @@ export async function enhanceImage(file: File, score: ImageScore): Promise<File>
   ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, dw, dh);
   try { bitmap.close(); } catch { /* noop */ }
 
+  const toJpeg = () => new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b ?? new Blob([])), "image/jpeg", JPEG_QUALITY));
+  const natural = await toJpeg();
+
   // 3. Exposure / contrast normalization via a per-channel histogram stretch.
   //    Cheap, deterministic, and rescues under/over-exposed selfies before we
   //    hand them to the identity encoder.
@@ -71,16 +79,12 @@ export async function enhanceImage(file: File, score: ImageScore): Promise<File>
   applyUnsharpMask(ctx, dw, dh);
 
   // 5. Re-encode as JPEG.
-  const blob: Blob = await new Promise((resolve) => {
-    canvas.toBlob(
-      (b) => resolve(b ?? new Blob([])),
-      "image/jpeg",
-      JPEG_QUALITY,
-    );
-  });
+  const blob = await toJpeg();
 
   const outName = file.name.replace(/\.[^.]+$/, "") + "_enhanced.jpg";
-  return new File([blob], outName, { type: "image/jpeg" });
+  const enhanced = new File([blob], outName, { type: "image/jpeg" });
+  if (natural.size) naturalCopies.set(enhanced, new File([natural], outName, { type: "image/jpeg" }));
+  return enhanced;
 }
 
 /** Mild sharpen: 3x3 kernel with center 5, edges -1 (normalized). */

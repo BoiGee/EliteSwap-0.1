@@ -25,7 +25,7 @@ import { ReviewPromptModal } from "./dashboard/ReviewPromptModal";
 import { StudioDiagnostics, type DiagnosticsState } from "./StudioDiagnostics";
 import { StudioCountdown } from "./StudioCountdown";
 import { scoreImage } from "@/lib/referenceImageGate";
-import { enhanceImage } from "@/lib/referenceImageEnhance";
+import { enhanceImage, naturalPhoto } from "@/lib/referenceImageEnhance";
 import { isOutputStuckBlank } from "@/lib/detectBlankOutput";
 import { buildPromptWithIdentityGuard } from "@/lib/lucyPromptGuard";
 import { DecartStudioEngine } from "@/lib/decartStudioEngine";
@@ -1875,7 +1875,7 @@ export function DeepfakeStudio() {
       appliedReferenceRef.current = referenceImage;
       try {
         // Capped at 1280 px: a full-size phone photo made this upload 6 MB and ~29 s (metered).
-        const referenceImageDataUri = await referenceDataUri(referenceImage as File);
+        const referenceImageDataUri = await referenceDataUri(activeProviderRef.current === "elite" ? naturalPhoto(referenceImage as File) : referenceImage as File);
         const viduSessionId = sessionIdRef.current || "";
         let autoRetried = false;
         // One row per connect attempt; fire-and-forget, so it can never slow or break the session.
@@ -2439,7 +2439,7 @@ export function DeepfakeStudio() {
       }
 
       if (viduLive) {
-        const dataUri = await referenceDataUri(file).catch(() => null);
+        const dataUri = await referenceDataUri(activeProviderRef.current === "elite" ? naturalPhoto(file) : file).catch(() => null);
         if (!dataUri) {
           toast({ title: "Couldn't read that photo", variant: "destructive" });
           return;
