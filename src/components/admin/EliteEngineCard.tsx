@@ -13,6 +13,8 @@ interface Scaling {
   max_workers: number;
   idle_minutes: number;
   fallback: boolean;
+  gpu_hour_usd?: number | null;
+  backup_gpu_hour_usd?: number | null;
   last_run_at?: string | null;
   last_error?: string | null;
 }
@@ -22,7 +24,6 @@ interface EliteStatus {
   workers: { id: string; state: "ready" | "busy" | "starting" | "stopping" | "offline" | "disabled"; last_seen_at: string | null }[];
 }
 
-const GPU_HOUR_USD = 4.39; // one H100, checked 28 Dec 2026
 const FIELDS = [
   ["min_spare", "Always ready", 0, 10],
   ["max_workers", "Most at once", 0, 50],
@@ -78,7 +79,10 @@ export function EliteEngineCard() {
     toast({ title: draft.enabled ? "GPUs now start and stop with demand" : "Automatic GPUs are off. Running ones stop when their session ends." });
     void load();
   };
-  const usd = (gpus: number) => `$${(gpus * GPU_HOUR_USD).toFixed(2)}`;
+  // Kept up to date by the renting job; the backup type is used when the main one is sold out.
+  const main = status?.scaling?.gpu_hour_usd ?? 2.69;
+  const highest = Math.max(main, status?.scaling?.backup_gpu_hour_usd ?? 4.39);
+  const usd = (gpus: number, price = main) => `$${(gpus * price).toFixed(2)}`;
 
   return (
     <div className="glass border border-border rounded-xl p-4 space-y-3">
@@ -128,8 +132,8 @@ export function EliteEngineCard() {
                 <Label htmlFor="elite-fallback" className="text-xs">Use Vidu for anyone who connects before a GPU is ready</Label>
               </div>
               <p className="text-xs text-muted-foreground">
-                One GPU serves one user. At about {usd(1)} an hour each, this costs {usd(Math.min(draft.min_spare, draft.max_workers))} an hour
-                with nobody connected and never more than {usd(draft.max_workers)} an hour. A new GPU takes several minutes to start, so paying users are asked after sign-in if they're going live soon.
+                One GPU serves one user and costs {usd(1)} an hour, or {usd(1, highest)} when only the backup type is free. This costs {usd(Math.min(draft.min_spare, draft.max_workers))} an hour
+                with nobody connected, usually up to {usd(draft.max_workers)} an hour with every GPU in use, and never more than {usd(draft.max_workers, highest)} an hour. A new GPU takes several minutes to start, so paying users are asked after sign-in if they're going live soon.
               </p>
               {status?.scaling?.last_error && <p className="text-xs text-destructive">Last problem: {status.scaling.last_error}</p>}
               <Button size="sm" onClick={saveScaling} disabled={saving} className="font-heading text-xs">{saving ? "Saving…" : "Save GPU settings"}</Button>

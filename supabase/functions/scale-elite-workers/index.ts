@@ -44,7 +44,7 @@ Deno.serve(async (req) => {
   });
 
   // Without a complete list nothing is started: the limit depends on it.
-  const machines: { id: string; name: string }[] = [];
+  const machines: { id: string; name: string; gpu: string | null; usd: number | null }[] = [];
   try {
     let cursor = "";
     for (let page = 0; ; page++) {
@@ -53,7 +53,7 @@ Deno.serve(async (req) => {
       const body = await r.json();
       const items = Array.isArray(body) ? body : body.data ?? body.pods ?? body.items;
       if (!Array.isArray(items) || page > 20) return await finish([], "Listing GPUs returned an unexpected reply");
-      for (const p of items) if (typeof p?.name === "string" && p.name.startsWith(PREFIX)) machines.push({ id: p.id, name: p.name });
+      for (const p of items) if (typeof p?.name === "string" && p.name.startsWith(PREFIX)) machines.push({ id: p.id, name: p.name, gpu: p.gpu?.id ?? null, usd: typeof p.cost === "number" ? p.cost : null });
       if (!body.pagination?.hasNextPage) break;
       cursor = body.pagination.nextCursor;
     }
@@ -71,11 +71,12 @@ Deno.serve(async (req) => {
   const { data: plan, error } = await admin.rpc("platform_scale", { p_machines: machines.map((m) => m.name), p_candidates: candidates });
   if (error) return await finish([], `Planning failed: ${error.message}`);
 
-  const problems: string[] = [], failed: string[] = [];
+  const problems: string[] = [], failed: string[] = [], stopped: string[] = [];
   const removals = machines.filter((m) => plan.remove.includes(m.name)).map(async (m) => {
     try {
       const r = await call(`/${encodeURIComponent(m.id)}`, { method: "DELETE" });
-      if (!r.ok && r.status !== 404) problems.push(`Stopping a GPU failed (HTTP ${r.status}); trying again in a minute`);
+      if (r.ok || r.status === 404) stopped.push(m.name);
+      else problems.push(`Stopping a GPU failed (HTTP ${r.status}); trying again in a minute`);
     } catch { problems.push("Stopping a GPU failed; trying again in a minute"); }
   });
   const c = plan.config;
@@ -112,5 +113,10 @@ Deno.serve(async (req) => {
     }
   });
   await Promise.all([...removals, ...starts]);
+  // For the admin's GPU Costs page. Renting goes on even if this fails.
+  const { error: noteError } = await admin.rpc("platform_rentals_note", {
+    p_machines: machines.filter((m) => m.gpu && m.usd).map(({ name, gpu, usd }) => ({ name, gpu, usd })), p_stopped: stopped,
+  });
+  if (noteError) console.error("[scale-elite-workers] recording costs failed:", noteError.message);
   return await finish(failed, problems[0] ?? null, { started: plan.create.length - failed.length, stopped: removals.length });
 });

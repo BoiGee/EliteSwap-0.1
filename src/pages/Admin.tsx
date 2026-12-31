@@ -31,6 +31,7 @@ const UsageManager = lazy(() => import("@/components/admin/UsageManager"));
 const PaidUsersManager = lazy(() => import("@/components/admin/PaidUsersManager"));
 const DecartPoolManager = lazy(() => import("@/components/admin/DecartPoolManager"));
 const KeyActivityManager = lazy(() => import("@/components/admin/KeyActivityManager"));
+const GpuCostsManager = lazy(() => import("@/components/admin/GpuCostsManager"));
 const BackgroundUsageCard = lazy(() => import("@/components/admin/BackgroundUsageCard").then((m) => ({ default: m.BackgroundUsageCard })));
 const AnnouncementManager = lazy(() => import("@/components/admin/AnnouncementManager"));
 const SiteLinksCard = lazy(() => import("@/components/admin/SiteLinksCard"));
@@ -88,7 +89,7 @@ interface FreeTrialAssignment {
   created_at: string;
 }
 
-type Tab = "analytics" | "payments" | "users" | "paid_users" | "api_keys" | "key_pool" | "key_activity" | "pricing" | "support" | "activity" | "reviews" | "free_trial" | "discounts" | "mailer" | "funnel" | "partners" | "resellers" | "finance" | "trials" | "live" | "usage" | "time_ledger" | "announcements" | "deletions" | "backups" | "forum" | "audit";
+type Tab = "analytics" | "payments" | "users" | "paid_users" | "api_keys" | "key_pool" | "key_activity" | "gpu_costs" | "pricing" | "support" | "activity" | "reviews" | "free_trial" | "discounts" | "mailer" | "funnel" | "partners" | "resellers" | "finance" | "trials" | "live" | "usage" | "time_ledger" | "announcements" | "deletions" | "backups" | "forum" | "audit";
 
 export default function Admin() {
   const { user, signOut } = useAuth();
@@ -334,6 +335,7 @@ export default function Admin() {
     { id: "api_keys", label: "Unique Keys", icon: "🔑" },
     { id: "key_pool", label: "Realtime Providers", icon: "🗝️" },
     { id: "key_activity", label: "Key Activity", icon: "📜" },
+    { id: "gpu_costs", label: "GPU Costs", icon: "🖥️" },
     { id: "pricing", label: "Pricing", icon: "💎" },
     { id: "partners", label: "Partners", icon: "🤝" },
     { id: "resellers", label: "Resellers", icon: "🏪" },
@@ -562,6 +564,7 @@ export default function Admin() {
           {tab === "key_pool" && <DecartPoolManager />}
 
           {tab === "key_activity" && <KeyActivityManager />}
+          {tab === "gpu_costs" && isAdmin && <GpuCostsManager />}
 
           {tab === "announcements" && <>{isAdmin && <SiteLinksCard />}<AnnouncementManager /></>}
 
