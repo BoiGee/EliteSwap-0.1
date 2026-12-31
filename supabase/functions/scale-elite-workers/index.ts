@@ -90,6 +90,8 @@ Deno.serve(async (req) => {
       env: {
         PLATFORM_API_URL: `${url}/functions/v1/platform-api`, PLATFORM_WORKER_ID: id,
         PLATFORM_WORKER_SECRET: secrets.get(id)!, LOXI_LOCAL_CACHE: "1",
+        // The fast engine with steadied hair, approved by the owner on 2026-12-31.
+        LOXI_LIGHT: "1", LOXI_STEADY: "0.7",
       },
       stopAt: new Date(Date.now() + LIFETIME_MS).toISOString(),
     }),
