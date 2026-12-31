@@ -36,7 +36,23 @@ type PendingDebt = {
   oldest_debt_at: string;
 };
 
-type Filter = "all" | "never_used" | "active" | "expired_unused" | "trial";
+type Engines = {
+  summary: {
+    active_provider: string | null;
+    elite_sessions: number;
+    elite_ms: number;
+    failed_starts: number;
+    waits: number;
+    gpu_start_s: number | null;
+    gpus_rented: number;
+    gpu_rented_ms: number;
+  };
+  keys: Record<string, { last_engine: string | null; elite_sessions: number; failed_starts: number; waits: number }>;
+};
+
+type Filter = "all" | "never_used" | "active" | "expired_unused" | "trial" | "elite" | "problems";
+// Filtered here from the engine data; the server doesn't know these two.
+const LOCAL_FILTERS: Filter[] = ["elite", "problems"];
 
 const fmt = (s?: string | null) => (s ? new Date(s).toLocaleString() : "—");
 const fmtMs = (ms: number) => {
@@ -65,7 +81,11 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: "active", label: "Active" },
   { id: "expired_unused", label: "Expired (unused)" },
   { id: "trial", label: "Trial only" },
+  { id: "elite", label: "Used Elite" },
+  { id: "problems", label: "Failed or turned away" },
 ];
+
+const ENGINE_NAMES: Record<string, string> = { elite: "Elite", vidu: "Vidu", decart: "Decart", unknown: "Not recorded" };
 
 export default function KeyActivityManager() {
   const [rows, setRows] = useState<Row[]>([]);
@@ -76,6 +96,7 @@ export default function KeyActivityManager() {
   const [openUser, setOpenUser] = useState<string | null>(null);
   const [openKeyDetail, setOpenKeyDetail] = useState<string | null>(null);
   const [pendingDebts, setPendingDebts] = useState<PendingDebt[]>([]);
+  const [engines, setEngines] = useState<Engines | null>(null);
   const [showDebts, setShowDebts] = useState(false);
   const { toast } = useToast();
   const loadSeq = useRef(0);
@@ -83,16 +104,18 @@ export default function KeyActivityManager() {
   const fetchRows = useCallback(async (opts?: { silent?: boolean }) => {
     const seq = ++loadSeq.current;
     if (!opts?.silent) setLoading(true);
-    const [{ data, error }, debtRes] = await Promise.all([
-      supabase.rpc("admin_list_key_activity" as any, { p_days: days, p_filter: filter }),
+    const [{ data, error }, debtRes, engineRes] = await Promise.all([
+      supabase.rpc("admin_list_key_activity" as any, { p_days: days, p_filter: LOCAL_FILTERS.includes(filter) ? "all" : filter }),
       supabase.rpc("admin_list_pending_time_debts" as any),
+      supabase.rpc("admin_key_activity_engines" as any, { p_days: days }),
     ]);
     // A slower, older request (e.g. from before a filter change) must not overwrite newer rows.
     if (seq !== loadSeq.current) return;
     if (!opts?.silent) setLoading(false);
     if (!error && data) setRows(data as Row[]);
     if (!debtRes.error && debtRes.data) setPendingDebts(debtRes.data as PendingDebt[]);
-    const err = error ?? debtRes.error;
+    if (!engineRes.error && engineRes.data) setEngines(engineRes.data as unknown as Engines);
+    const err = error ?? debtRes.error ?? engineRes.error;
     if (err && !opts?.silent) toast({ title: "Key activity didn't load", description: err.message, variant: "destructive" });
   }, [days, filter, toast]);
 
@@ -119,6 +142,9 @@ export default function KeyActivityManager() {
   }, [fetchRows]);
 
   const filtered = rows.filter((r) => {
+    const e = engines?.keys[r.key_id];
+    if (filter === "elite" && !e?.elite_sessions) return false;
+    if (filter === "problems" && !e?.failed_starts && !e?.waits) return false;
     if (!search.trim()) return true;
     const q = search.trim().toLowerCase();
     return (r.user_email ?? "").toLowerCase().includes(q) || (r.label ?? "").toLowerCase().includes(q);
@@ -129,7 +155,7 @@ export default function KeyActivityManager() {
       <div className="flex flex-wrap items-center gap-2 justify-between">
         <div>
           <h2 className="text-lg font-heading font-bold">Key Activity</h2>
-          <p className="text-xs text-muted-foreground">Per-key assignment & connection history. Surfaces keys that were assigned but never connected.</p>
+          <p className="text-xs text-muted-foreground">Who connected, on which engine, and which starts failed or found no GPU free.</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <select
@@ -151,6 +177,30 @@ export default function KeyActivityManager() {
           <Button size="sm" variant="outline" onClick={() => fetchRows()} className="font-heading text-xs">Refresh</Button>
         </div>
       </div>
+
+      {engines && (
+        <div className="glass rounded-xl border border-border p-3 space-y-2">
+          <p className="text-xs text-muted-foreground">
+            Main engine now: <span className="text-foreground font-heading">{ENGINE_NAMES[engines.summary.active_provider ?? ""] ?? engines.summary.active_provider ?? "—"}</span>
+          </p>
+          <dl className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+            {[
+              ["Elite sessions", engines.summary.elite_sessions],
+              ["Elite live time", fmtMs(engines.summary.elite_ms)],
+              ["Failed starts", engines.summary.failed_starts],
+              ["Turned away", engines.summary.waits],
+              ["Average GPU start", engines.summary.gpu_start_s ? fmtMs(engines.summary.gpu_start_s * 1000) : "—"],
+              ["GPU time rented", `${fmtMs(engines.summary.gpu_rented_ms)} (${engines.summary.gpus_rented})`],
+            ].map(([name, value]) => (
+              <div key={name}>
+                <dt className="text-muted-foreground">{name}</dt>
+                <dd className="font-heading text-base">{value}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="text-[11px] text-muted-foreground">For the period chosen above. Failed starts are on any engine and are not charged. Turned away means no GPU (or, before Elite, no provider key) was free at that moment. Rented time counts GPUs started automatically, with their number in brackets.</p>
+        </div>
+      )}
 
       {pendingDebts.length > 0 && (
         <div className="glass rounded-xl border border-amber-500/30 p-3 text-xs">
@@ -205,11 +255,13 @@ export default function KeyActivityManager() {
                 <th className="text-left px-3 py-2">Label</th>
                 <th className="text-left px-3 py-2">Assigned</th>
                 <th className="text-left px-3 py-2">Expires</th>
-                <th className="text-left px-3 py-2">Connections</th>
+                <th className="text-left px-3 py-2" title="Engine of the latest session, and how many of this key's sessions ran on Elite">Engine</th>
+                <th className="text-left px-3 py-2" title="Sessions that really started">Connections</th>
+                <th className="text-left px-3 py-2" title="Starts that failed before any video (not charged), and tries turned away because no GPU (or provider key) was free">Failed / turned away</th>
                 <th className="text-left px-3 py-2">First connect</th>
                 <th className="text-left px-3 py-2">Last activity</th>
                 <th className="text-left px-3 py-2">Used / Remaining</th>
-                <th className="text-left px-3 py-2" title="Real Decart credential issued but the client never sent a heartbeat; penalized so the mint isn't a free burn">Handshake burns</th>
+                <th className="text-left px-3 py-2" title="A connection was opened with the provider but the live video never began, so its time was charged">Unused connections</th>
                 <th className="text-left px-3 py-2" title="Reclaimed waste (short sessions / handshake burns) collected from this key once it had balance; see the Audit trail for exactly when">Debt collected</th>
                 <th className="text-left px-3 py-2">Status</th>
                 <th className="text-left px-3 py-2"></th>
@@ -217,13 +269,14 @@ export default function KeyActivityManager() {
             </thead>
             <tbody>
               {loading && (
-                <tr><td colSpan={12} className="text-center px-3 py-6 text-muted-foreground">Loading…</td></tr>
+                <tr><td colSpan={14} className="text-center px-3 py-6 text-muted-foreground">Loading…</td></tr>
               )}
               {!loading && filtered.length === 0 && (
-                <tr><td colSpan={12} className="text-center px-3 py-6 text-muted-foreground">No keys match these filters.</td></tr>
+                <tr><td colSpan={14} className="text-center px-3 py-6 text-muted-foreground">No keys match these filters.</td></tr>
               )}
               {!loading && filtered.map((r) => {
                 const st = statusStyle(r.status);
+                const e = engines?.keys[r.key_id];
                 return (
                   <tr
                     key={r.key_id}
@@ -242,7 +295,16 @@ export default function KeyActivityManager() {
                     </td>
                     <td className="px-3 py-2 text-muted-foreground">{fmt(r.assigned_at)}</td>
                     <td className="px-3 py-2 text-muted-foreground">{fmt(r.expires_at)}</td>
+                    <td className="px-3 py-2">
+                      {e?.last_engine ? ENGINE_NAMES[e.last_engine] ?? e.last_engine : <span className="text-muted-foreground">—</span>}
+                      {!!e?.elite_sessions && <span className="ml-1 text-[10px] text-muted-foreground">{e.elite_sessions} on Elite</span>}
+                    </td>
                     <td className="px-3 py-2 font-heading">{r.sessions_count}</td>
+                    <td className="px-3 py-2">
+                      {e?.failed_starts || e?.waits
+                        ? <span className="text-amber-400">{e.failed_starts} / {e.waits}</span>
+                        : <span className="text-muted-foreground">—</span>}
+                    </td>
                     <td className="px-3 py-2 text-muted-foreground">{fmt(r.first_session_at)}</td>
                     <td className="px-3 py-2 text-muted-foreground">{fmt(r.last_activity_at)}</td>
                     <td className="px-3 py-2 text-muted-foreground">{fmtMs(r.total_used_ms)} / {fmtMs(Number(r.remaining_ms ?? 0))}</td>

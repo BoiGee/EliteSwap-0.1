@@ -18,6 +18,8 @@ type SessionRow = {
   min_bill_ms: number | null;
   reconciled_ms: number;
   is_open: boolean;
+  engine?: string | null;
+  gpu?: string | null;
 };
 
 type MintRow = {
@@ -32,6 +34,21 @@ type MintRow = {
   penalty_reason: string | null;
   admin_debited_ms: number;
 };
+
+const ENGINE_NAMES: Record<string, string> = { elite: "Elite", vidu: "Vidu", unknown: "Not recorded" };
+const REASONS: Record<string, string> = {
+  start_failed: "start failed, not charged",
+  user_pause: "ended by the user",
+  exhausted: "time used up",
+  expired: "key expired",
+  orphaned_auto: "connection lost, closed automatically",
+  no_shared_key_available: "no GPU or provider key was free",
+  expired_or_inactive: "key expired or switched off",
+  key_not_found: "key not found",
+  not_owner: "key belongs to someone else",
+  already_active_elsewhere: "already live elsewhere",
+};
+const reason = (r?: string | null) => (r ? REASONS[r] ?? r : null);
 
 type DebtCollectedRow = {
   collected_at: string;
@@ -86,7 +103,7 @@ export default function KeySessionDetailDialog({ keyId, onClose }: { keyId: stri
     <Dialog open={!!keyId} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="font-heading">Session &amp; mint audit trail</DialogTitle>
+          <DialogTitle className="font-heading">Sessions and connection attempts</DialogTitle>
         </DialogHeader>
 
         {loading && <p className="text-sm text-muted-foreground">Loading…</p>}
@@ -104,9 +121,11 @@ export default function KeySessionDetailDialog({ keyId, onClose }: { keyId: stri
                       <span className="text-muted-foreground">{fmt(s.started_at)} → {s.is_open ? "still open" : fmt(s.ended_at)}</span>
                       <span className={`font-heading px-2 py-0.5 rounded-full ${
                         s.is_open ? "bg-blue-500/20 text-blue-400" : "bg-muted text-muted-foreground"
-                      }`}>{s.is_open ? "open" : (s.end_reason ?? "—")}</span>
+                      }`}>{s.is_open ? "open" : (reason(s.end_reason) ?? "—")}</span>
                     </div>
                     <div className="flex items-center gap-4 flex-wrap text-muted-foreground">
+                      {s.engine && <span>Engine: <span className="text-foreground font-heading">{ENGINE_NAMES[s.engine] ?? s.engine}</span></span>}
+                      {s.gpu && <span>GPU: <span className="font-mono">{s.gpu}</span></span>}
                       <span>Billed: <span className="text-foreground font-heading">{fmtMs(s.billed_ms)}</span></span>
                       <span>Wall clock: {fmtMs(s.wall_ms)}</span>
                       {!s.first_heartbeat_at && <span className="text-amber-400">no heartbeat ever received</span>}
@@ -122,7 +141,7 @@ export default function KeySessionDetailDialog({ keyId, onClose }: { keyId: stri
 
             <div>
               <h4 className="text-xs font-heading text-muted-foreground uppercase tracking-wider mb-2">
-                Mint attempts ({detail.mints.length})
+                Connection attempts ({detail.mints.length})
               </h4>
               <div className="space-y-1.5">
                 {detail.mints.map((m) => (
@@ -131,16 +150,16 @@ export default function KeySessionDetailDialog({ keyId, onClose }: { keyId: stri
                       <span className="text-muted-foreground">{fmt(m.minted_at)}</span>
                       <span className={`font-heading px-2 py-0.5 rounded-full ${
                         m.ok ? "bg-primary/20 text-primary" : "bg-destructive/20 text-destructive"
-                      }`}>{m.ok ? "ok" : (m.reason ?? "failed")}</span>
+                      }`}>{m.ok ? "ok" : (reason(m.reason) ?? "failed")}</span>
                     </div>
                     {m.penalty_ms > 0 && (
                       <div className="text-amber-400">
-                        Handshake burn: {fmtMs(m.penalty_ms)} debited ({m.penalty_reason ?? "no reason logged"}); credential was issued but never connected
+                        Unused connection: {fmtMs(m.penalty_ms)} charged ({m.penalty_reason ?? "no reason logged"}); it was opened but the live video never began
                       </div>
                     )}
                   </div>
                 ))}
-                {detail.mints.length === 0 && <p className="text-xs text-muted-foreground">No mint attempts recorded.</p>}
+                {detail.mints.length === 0 && <p className="text-xs text-muted-foreground">No connection attempts recorded.</p>}
               </div>
             </div>
 
