@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Check, Volume2, VolumeX } from "lucide-react";
 import { openTrialCheckout } from "@/lib/support";
+import { TRIAL_MARK_NOTE } from "@/lib/trialMark";
 import { useTrialMinutes } from "@/hooks/useTrialMinutes";
 import SupportChatButtons from "./SupportChatButtons";
 
@@ -61,6 +62,7 @@ export default function NewUserHero({ trialPrice, onSeePlans }: Props) {
               Try it live: {trialMinutes} minutes for {trialPrice}
             </Button>
             <p className="text-xs text-muted-foreground">Pay by Mobile Money or USDT · no subscription · minutes start only when you connect</p>
+            <p className="text-xs text-muted-foreground">{TRIAL_MARK_NOTE}</p>
           </div>
           <div className="flex items-center gap-x-4 gap-y-2 flex-wrap">
             <button type="button" onClick={onSeePlans} className="text-xs text-primary underline underline-offset-2">

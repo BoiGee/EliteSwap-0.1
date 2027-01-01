@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Loader2, Copy, CheckCircle2, Clock } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { TRIAL_MARK_NOTE } from "@/lib/trialMark";
 import { useTrialMinutes } from "@/hooks/useTrialMinutes";
 import { useFiatRates } from "@/hooks/useFiatRates";
 import { formatFiat } from "@/components/CurrencySelector";
@@ -322,6 +323,7 @@ export default function TrialPurchaseCard({ onTrialActivated, remaining, compact
               ? "You started a trial but we haven't received your payment yet. Finish it in a minute."
               : `Try the real thing for ${trialDisplay}${trialUsdSubtext}: one ${trialMinutes}-minute live session. Pay by Mobile Money or USDT.`}
           </p>
+          <p className="text-[11px] text-muted-foreground mt-1">{TRIAL_MARK_NOTE}</p>
         </div>
         <div className="flex gap-2 shrink-0">
           <Button size="sm" variant={unfinished ? "default" : "outline"} disabled={busy} onClick={() => (unfinished ? resumeUnfinished() : setOpen("choose"))} className="font-heading font-semibold text-xs">
@@ -343,6 +345,7 @@ export default function TrialPurchaseCard({ onTrialActivated, remaining, compact
             <DialogDescription>{trialDisplay}{trialUsdSubtext} for one live {trialMinutes}-minute session. Choose how to pay.</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
+            <p className="rounded-lg bg-primary/10 px-3 py-2 text-xs text-foreground">{TRIAL_MARK_NOTE}</p>
             <div className="rounded-lg border border-primary/40 p-3 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="font-heading font-semibold text-sm">Mobile Money</span>

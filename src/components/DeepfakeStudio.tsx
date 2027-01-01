@@ -11,7 +11,8 @@ import { ObsOrientationPanel, useObsOrientationSync } from "./studio/ObsOrientat
 import { loadGoLiveSettings, goLiveProblem, goLiveRtmpUrl, goLivePlatformLabel, type GoLiveSettings } from "@/lib/goLive";
 import { VideoDisplay, type Orientation } from "./VideoDisplay";
 import { obsEncodePlan, OBS_FPS, OBS_LONG_SIDE_COMPAT, OBS_LONG_SIDE_HD, type ObsEncodePlan } from "@/lib/obsFrame";
-import { TRIAL_MARK, drawTrialMark } from "@/lib/trialMark";
+import { PLANS_URL, TRIAL_MARK, drawTrialMark, isTrialLabel } from "@/lib/trialMark";
+import TrialWatermarkNotice from "@/components/TrialWatermarkNotice";
 import { CharacterPresets } from "./CharacterPresets";
 import { CryptoPayment } from "./CryptoPayment";
 import { Button } from "./ui/button";
@@ -142,6 +143,8 @@ export function DeepfakeStudio() {
 
   const [timerAnchor, setTimerAnchor] = useState<{ remainingMs: number; perf: number } | null>(null);
   const [isFreeTrial, setIsFreeTrial] = useState(false);
+  // The same, known from the key's label before connecting (isFreeTrial comes from the server at connect).
+  const [keyIsTrial, setKeyIsTrial] = useState(false);
   const isFreeTrialRef = useRef(false);
   isFreeTrialRef.current = isFreeTrial;
   // Whether a frame going to OBS still needs the trial watermark. Our own engine draws it into
@@ -242,6 +245,19 @@ export function DeepfakeStudio() {
   const lastDisconnectAtRef = useRef<number>(0);
   const { toast } = useToast();
   const { user } = useAuth();
+  const userId = user?.id;
+  useEffect(() => {
+    const key = apiKey.trim();
+    setKeyIsTrial(false);
+    if (!key || !userId) return;
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      // Compared here so the key itself never goes into a web address.
+      const { data } = await supabase.from("api_keys").select("key, label").eq("user_id", userId);
+      if (!cancelled) setKeyIsTrial(isTrialLabel(data?.find((k) => k.key === key)?.label));
+    }, 400);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [apiKey, userId]);
   // Reseller customers buy minutes from their reseller; "Pay" tells them how instead of opening checkout.
   const { reseller: myReseller } = useMyReseller();
   const [showReviewPrompt, setShowReviewPrompt] = useState(false);
@@ -2675,16 +2691,16 @@ export function DeepfakeStudio() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
           <div className="glass border border-border rounded-2xl p-6 max-w-sm w-full text-center space-y-4">
             <TimerOff className="w-9 h-9 mx-auto text-primary" strokeWidth={1.5} />
-            <h2 className="text-xl font-heading font-bold text-foreground">Free trial ended</h2>
+            <h2 className="text-xl font-heading font-bold text-foreground">Your trial has ended</h2>
             <p className="text-sm text-muted-foreground">
-              Hope you liked it! Upgrade to keep using Elite Swap with no time limit and no watermark.
+              Liked it? Pick a plan and your next sessions will have no watermark.
             </p>
             <div className="flex flex-col gap-2">
               <Button
-                onClick={() => { window.location.href = "/dashboard"; }}
+                onClick={() => { window.location.href = PLANS_URL; }}
                 className="w-full bg-primary text-primary-foreground hover:bg-primary/90 font-heading"
               >
-                Upgrade Now
+                See plans
               </Button>
               <Button
                 onClick={() => setShowTrialEnded(false)}
@@ -2829,6 +2845,8 @@ export function DeepfakeStudio() {
           </Button>
         </div>
       )}
+
+      {(isConnected ? isFreeTrial : keyIsTrial) && <TrialWatermarkNotice live={isConnected} />}
 
       {/* Main content */}
       <div className="flex-1 flex flex-col lg:flex-row gap-4 p-4">

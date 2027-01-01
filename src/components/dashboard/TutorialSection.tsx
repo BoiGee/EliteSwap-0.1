@@ -1,5 +1,6 @@
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { TRIAL_MARK_NOTE } from "@/lib/trialMark";
 import { useTrialMinutes } from "@/hooks/useTrialMinutes";
 
 interface TutorialSectionProps {
@@ -79,6 +80,7 @@ export default function TutorialSection({ isFirstTimer, trialExhaustedNoPayment 
                   <p className="text-sm font-heading font-semibold text-amber-300">📌 Trial limits</p>
                   <ul className="text-xs text-foreground/80 space-y-1 list-disc pl-5">
                     <li>$10 per trial key: {trialMinutes} minutes of studio time.</li>
+                    <li>{TRIAL_MARK_NOTE}</li>
                     <li>Maximum of 2 trial purchases per account, total.</li>
                     <li>When the timer hits 0, the studio stops automatically.</li>
                     <li>Pick a full paid plan to unlock longer sessions.</li>

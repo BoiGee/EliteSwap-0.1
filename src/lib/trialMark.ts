@@ -20,3 +20,12 @@ export function drawTrialMark(ctx: Ctx, w: number, h: number) {
   ctx.fillText(TRIAL_MARK, margin + pad, h - margin - boxH / 2, room);
   ctx.restore();
 }
+
+/** Said before someone pays for a trial. A plan can't clean a trial video that already exists. */
+export const TRIAL_MARK_NOTE = `Trial video shows a small "${TRIAL_MARK}" watermark. Any paid plan removes it from your next sessions.`;
+
+/** How the database recognises a trial key (mint_studio_credentials). */
+export const isTrialLabel = (label: string | null | undefined) => /^(free )?trial/i.test(label ?? "");
+
+/** The dashboard, opened at the plans. */
+export const PLANS_URL = "/dashboard?topup=1";
